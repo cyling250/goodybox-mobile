@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  个人同步应用：联调期允许明文 HTTP（模拟器 10.0.2.2 / 内网 IP 无法用 domain 条目枚举，
+  故 base-config 放开明文）。生产 HTTPS 的证书钉扎由 OkHttp 层完成（Network.kt 读
+  设置页导入的自建 CA），任何 SslError 一律失败不忽略（协议 §6 口径）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

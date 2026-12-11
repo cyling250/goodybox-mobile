@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面待办列表小组件（同一尺寸标准）：宽满一行，高默认/最低 2 格、最多 4 格，
+     条目列表随高度自然增减（LazyColumn 自适应 + 组件内滚动） -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="5"
+    android:targetCellHeight="2"
+    android:maxResizeWidth="500dp"
+    android:maxResizeHeight="300dp"
+    android:resizeMode="vertical"
+    android:widgetCategory="home_screen"
+    android:updatePeriodMillis="1800000"
+    android:description="@string/todo_list_widget_desc" />

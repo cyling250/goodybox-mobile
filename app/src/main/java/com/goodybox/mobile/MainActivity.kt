@@ -1,0 +1,151 @@
+package com.goodybox.mobile
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.goodybox.mobile.sync.SyncWorker
+import com.goodybox.mobile.ui.calendar.CalendarScreen
+import com.goodybox.mobile.ui.day.DayScreen
+import com.goodybox.mobile.ui.login.LoginScreen
+import com.goodybox.mobile.ui.settings.SettingsScreen
+import com.goodybox.mobile.ui.theme.GoodyBoxTheme
+
+class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_DATE = "open_date"
+
+        /** 小组件跳转用的 Glance 参数键（Key.to 才能产出 ActionParameters.Pair） */
+        val OPEN_DATE_KEY = androidx.glance.action.ActionParameters.Key<String>(EXTRA_OPEN_DATE)
+    }
+
+    /** 通知点击携带的跳转日期（yyyy-MM-dd） */
+    private val pendingOpenDate = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingOpenDate.value = intent?.getStringExtra(EXTRA_OPEN_DATE)
+        setContent {
+            // 配色方向随设置（与桌面 CalendarTheme 方向语义一致，默认 paper）
+            val themeId by Graph.prefs.calendarThemeFlow.collectAsState(initial = "paper")
+            GoodyBoxTheme(themeId = themeId) {
+                AppRoot(openDate = pendingOpenDate.value)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        pendingOpenDate.value = intent.getStringExtra(EXTRA_OPEN_DATE)
+    }
+}
+
+@Composable
+fun AppRoot(openDate: String?) {
+    val nav = rememberNavController()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val token by Graph.prefs.tokenFlow.collectAsState(initial = null)
+    val sessionLoaded by Graph.prefs.sessionLoadedFlow.collectAsState(initial = false)
+
+    // 通知权限（API 33+ 运行时申请）
+    val notifPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+    LaunchedEffect(token) {
+        if (!token.isNullOrBlank() && Build.VERSION.SDK_INT >= 33) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // 登录态启动项：周期对账任务 + 前台长轮询 + 一次立即对账
+    LaunchedEffect(token) {
+        if (!token.isNullOrBlank()) {
+            SyncWorker.ensurePeriodic(context)
+            Graph.engine.startWaitLoop()
+            Graph.engine.requestSyncNow()
+        }
+    }
+
+    // 401/登出统一收口：清会话 → 导回登录页（桌面端 401 链路同款语义）
+    LaunchedEffect(Unit) {
+        Graph.authEvents.collect { ev ->
+            Graph.clearSession()
+            if (ev == AuthEvent.LoginExpired) {
+                snackbarHostState.showSnackbar("登录已失效，请重新登录")
+            }
+            nav.navigate("login") {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
+    // 通知点击直达日详情
+    LaunchedEffect(openDate, token) {
+        if (!openDate.isNullOrBlank() && !token.isNullOrBlank()) {
+            nav.navigate("day/$openDate")
+        }
+    }
+
+    val startDestination = when {
+        !sessionLoaded -> null // DataStore 首读空档，先空屏一帧
+        token.isNullOrBlank() -> "login"
+        else -> "calendar"
+    }
+    if (startDestination == null) {
+        Surface(modifier = Modifier.fillMaxSize()) {}
+        return
+    }
+
+    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+        NavHost(
+            navController = nav,
+            startDestination = startDestination,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            composable("login") {
+                LoginScreen(
+                    onLoggedIn = {
+                        nav.navigate("calendar") {
+                            popUpTo("login") { inclusive = true }
+                        }
+                    },
+                )
+            }
+            composable("calendar") {
+                CalendarScreen(
+                    onOpenDay = { date -> nav.navigate("day/$date") },
+                    onOpenSettings = { nav.navigate("settings") },
+                )
+            }
+            composable("day/{date}") { entry ->
+                DayScreen(
+                    date = entry.arguments?.getString("date").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                )
+            }
+            composable("settings") {
+                SettingsScreen(onBack = { nav.popBackStack() })
+            }
+        }
+    }
+}

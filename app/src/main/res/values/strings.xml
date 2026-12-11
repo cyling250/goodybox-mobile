@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">GoodyBox</string>
+    <string name="todo_list_widget_desc">待办列表：今日/全部、显示/隐藏已完成可切换，直接勾选完成并同步</string>
+</resources>
