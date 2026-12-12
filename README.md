@@ -1,31 +1,25 @@
 # goodybox-mobile
 
-GoodyBox 待办云端同步 · 移动端（荣耀 Android）。
+GoodyBox 待办云同步 · Android 移动端。
 
 [![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-- **技术栈**：Kotlin + Jetpack Compose；Room（本地库）/ OkHttp+Retrofit（钉自建 CA）/ WorkManager（同步调度）/ DataStore / Glance（小组件，M5）；minSdk 26 / compileSdk 35
-- **功能范围（一期 M3，2026-12-12 用户裁定收窄）**：月历视图（农历/节气/节日，观感延续桌面日历，日历只在 App 内显示）、待办增删改查、到点提醒（本地精确闹钟）、离线 outbox 同步（协议 v1.3）、**一个桌面小组件**（Glance 待办列表：今日/全部、显示/隐藏已完成可切换，直接勾选完成并同步）；荣耀推送兜底（M4）不在 M3
-- **状态**：M3 开发中（2026-12-11 立项动工；需求单见 [requirements/20261211-m3-mobile-app.md](requirements/20261211-m3-mobile-app.md)）
-- **需求真源**：桌面仓 [../desktop/requirements/20261209-todo-cloud-sync-prd.md](../desktop/requirements/20261209-todo-cloud-sync-prd.md) §7（移动端）、§8（数据契约）
-- **同步协议真源**：服务端仓 `../server/docs/protocol.md` v1.3
-- **分支口径**：master
+- **技术栈**：Kotlin + Jetpack Compose；Room（本地库）/ OkHttp+Retrofit（钉自建 CA）/ WorkManager（同步调度）/ DataStore / Glance（桌面小组件）；minSdk 26 / compileSdk 35
+- **功能范围**：月历视图（农历/节气/节日，观感延续桌面日历，日历只在 App 内显示）、待办增删改查、到点提醒（本地精确闹钟）、离线 outbox 同步（协议 v1.3）、**一个桌面小组件**（Glance 待办列表：今日/全部、显示/隐藏已完成可切换，直接勾选完成并同步）
+- **同步协议**：[goodybox-sync-server · docs/protocol.md](https://github.com/cyling250/goodybox-sync-server/blob/master/docs/protocol.md)（v1.3：移除推送 token 注册端点；v1.2：401 文案契约统一；v1.1：/sync/wait + 首同步以服务端为准）
+- **姊妹仓库**：[桌面端](https://github.com/cyling250/goodybox) ｜ [服务端](https://github.com/cyling250/goodybox-sync-server)
 
-## 本机构建（E 机）
+## 构建
 
-- Android SDK 在 `D:\Android\Sdk`（AVD/Gradle 缓存也全在 D 盘：`D:\Android\avd`、`D:\Gradle`、`D:\GradleHome`）；`local.properties` 已指 `sdk.dir`
-- 命令行构建（Git Bash）：
+需 JDK 17+ 与 Android SDK（`local.properties` 指定 `sdk.dir`）。仓库未带 Gradle Wrapper：用 Android Studio 直接打开，或用本机 Gradle（8.9+）命令行：
 
-  ```bash
-  cd F:/GoodyBox/mobile
-  JAVA_HOME='D:\JAVA\jdk21' GRADLE_USER_HOME='D:\GradleHome' \
-    /d/Gradle/gradle-8.9/bin/gradle.bat :app:assembleDebug --console=plain
-  ```
+```bash
+gradle :app:assembleDebug --console=plain    # 调试 APK → app/build/outputs/apk/debug/
+gradle :app:testDebugUnitTest                # 单测（含同步引擎协议语义 + 农历对拍）
+```
 
-  Gradle 依赖下载走代理：`D:\GradleHome\gradle.properties` 已配 systemProp 代理（127.0.0.1:17890）
-- 单测：`gradle.bat :app:testDebugUnitTest`（含同步引擎协议语义单测 + 农历对拍单测）
-- 联调：模拟器内访问宿主机服务端用 `http://10.0.2.2:18080`（登录页默认值）；对拍脚本 `../temp_scripts/script_mobile_sync_peer.py`
-- 荣耀真机：APK 直装（`app/build/outputs/apk/debug/`），登录页服务器地址改内网/服务器地址
+- 模拟器联调：模拟器内访问宿主机服务端用 `http://10.0.2.2:<端口>`（登录页可改服务器地址）
+- 真机：APK 直装，登录页填自建服务端地址
 
 ## License
 
