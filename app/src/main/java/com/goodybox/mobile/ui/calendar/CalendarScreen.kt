@@ -1,5 +1,12 @@
 package com.goodybox.mobile.ui.calendar
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +53,7 @@ import com.goodybox.mobile.Graph
 import com.goodybox.mobile.data.db.DateCount
 import com.goodybox.mobile.data.repo.SyncState
 import com.goodybox.mobile.lunar.Lunar
+import com.goodybox.mobile.ui.theme.GoodyMotion
 import com.goodybox.mobile.ui.theme.LocalGoodyTokens
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -106,7 +114,7 @@ fun CalendarScreen(
             onRefresh = { scope.launch { Graph.engine.requestSyncNow() } },
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -140,29 +148,47 @@ fun CalendarScreen(
                         )
                     }
                 }
-                val leading = current.atDay(1).dayOfWeek.value - 1 // 周一为首
-                val days = current.lengthOfMonth()
-                val rows = (leading + days + 6) / 7
-                for (r in 0 until rows) {
-                    Row(Modifier.fillMaxWidth()) {
-                        for (c in 0 until 7) {
-                            val index = r * 7 + c - leading
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .aspectRatio(0.9f)
-                                    .padding(1.dp),
-                            ) {
-                                if (index in 0 until days) {
-                                    val d = current.atDay(index + 1)
-                                    DayCell(
-                                        date = d,
-                                        isToday = d == today,
-                                        isWeekend = c >= 5,
-                                        count = countsByDate[d.toString()],
-                                        modifier = Modifier.fillMaxSize(),
-                                        onClick = { onOpenDay(d.toString()) },
-                                    )
+                // 月切换（T-146）：整月网格随翻页方向滑动+淡入淡出（360ms 减速进、
+                // 加速出），单主角不添乱；系统移除动画时 AnimatedContent 直达终态
+                AnimatedContent(
+                    targetState = current,
+                    transitionSpec = {
+                        val dir = if (targetState > initialState) 1 else -1
+                        (slideInHorizontally(tween(GoodyMotion.BASE, easing = GoodyMotion.Decel)) {
+                            if (dir > 0) it else -it
+                        } + fadeIn(tween(GoodyMotion.BASE, easing = GoodyMotion.Decel))) togetherWith
+                            (slideOutHorizontally(tween(GoodyMotion.BASE, easing = GoodyMotion.Standard)) {
+                                if (dir > 0) -it / 3 else it / 3
+                            } + fadeOut(tween(GoodyMotion.FAST + 40)))
+                    },
+                    label = "month-grid",
+                ) { m ->
+                    val leading = m.atDay(1).dayOfWeek.value - 1 // 周一为首
+                    val days = m.lengthOfMonth()
+                    val rows = (leading + days + 6) / 7
+                    Column {
+                        for (r in 0 until rows) {
+                            Row(Modifier.fillMaxWidth()) {
+                                for (c in 0 until 7) {
+                                    val index = r * 7 + c - leading
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .aspectRatio(0.9f)
+                                            .padding(1.dp),
+                                    ) {
+                                        if (index in 0 until days) {
+                                            val d = m.atDay(index + 1)
+                                            DayCell(
+                                                date = d,
+                                                isToday = d == today,
+                                                isWeekend = c >= 5,
+                                                count = countsByDate[d.toString()],
+                                                modifier = Modifier.fillMaxSize(),
+                                                onClick = { onOpenDay(d.toString()) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

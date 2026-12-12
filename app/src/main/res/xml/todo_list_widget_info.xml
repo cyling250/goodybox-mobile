@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 桌面待办列表小组件（同一尺寸标准）：宽满一行，高默认/最低 2 格、最多 4 格，
-     条目列表随高度自然增减（LazyColumn 自适应 + 组件内滚动） -->
+<!-- 桌面待办列表小组件（T-145 用户决议：任意列数网格一律占满整行宽）：
+     不用 targetCellWidth 精确格数（各机型列数 4/5/6 不同必被钳位，"5 列只能占 4"
+     即此因），改 minWidth 钳位——360dp=常见手机可用行宽（sw320 以下除外），
+     放置时启动器封顶到可用满行宽；高度 2 格起步 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="250dp"
+    android:minWidth="360dp"
     android:minHeight="110dp"
-    android:targetCellWidth="5"
-    android:targetCellHeight="2"
-    android:maxResizeWidth="500dp"
-    android:maxResizeHeight="300dp"
-    android:resizeMode="vertical"
+    android:maxResizeWidth="1000dp"
+    android:maxResizeHeight="600dp"
+    android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:updatePeriodMillis="1800000"
     android:description="@string/todo_list_widget_desc" />

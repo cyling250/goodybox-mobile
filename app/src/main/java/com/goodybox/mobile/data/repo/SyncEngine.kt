@@ -7,6 +7,7 @@ import com.goodybox.mobile.data.db.PendingEntity
 import com.goodybox.mobile.data.db.TaskDao
 import com.goodybox.mobile.data.db.TaskEntity
 import com.goodybox.mobile.data.prefs.SyncPrefs
+import com.goodybox.mobile.data.remote.ApiException
 import com.goodybox.mobile.data.remote.ApiService
 import com.goodybox.mobile.data.remote.LoginExpiredException
 import com.goodybox.mobile.data.remote.Network
@@ -152,8 +153,11 @@ class SyncEngine(
                 return
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: IOException) {
-                // 失败指数退避重挂，不打扰用户（协议 §4.4 / 设计 §2.5）
+            } catch (e: Exception) {
+                // T-147 修复：原只捕 IOException——服务端 5xx/重启走 ApiException
+                // （RuntimeException 系）会把长轮询协程整个杀死，之后只剩 15 分钟
+                // 兜底 Worker（「跨端同步有时十几分钟」的元凶）。现在任何异常都
+                // 指数退避重挂，循环不死（协议 §4.4 / 设计 §2.5）
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(BACKOFF_CAP_MS)
             }
@@ -183,6 +187,10 @@ class SyncEngine(
                 stopAll()
                 _state.update { it.copy(lastError = "登录已失效，请重新登录") }
                 loginExpired.tryEmit(Unit)
+            } catch (e: ApiException) {
+                // T-147：服务端 4xx/5xx（重启/网关超时）按业务错误呈现，不外泄——
+                // 原实现只捕 IOException，ApiException 外抛会杀死调用协程
+                _state.update { it.copy(lastError = e.message ?: "服务器错误", pendingCount = pendingDao.all().size) }
             } catch (e: IOException) {
                 _state.update { it.copy(lastError = e.message ?: "网络错误", pendingCount = pendingDao.all().size) }
             } finally {

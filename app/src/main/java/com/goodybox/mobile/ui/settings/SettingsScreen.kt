@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -39,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.goodybox.mobile.AuthEvent
 import com.goodybox.mobile.Graph
 import com.goodybox.mobile.data.remote.EmptyBody
@@ -76,6 +79,10 @@ fun SettingsScreen(onBack: () -> Unit) {
     var defaultRemindMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
     val themeId by Graph.prefs.calendarThemeFlow.collectAsState(initial = "paper")
+    // 桌面小组件设置（T-145：卡上双 pill 撤除，范围/显完成改在 App 内改，即改即刷卡片）
+    val todoScope by Graph.prefs.todoScopeFlow.collectAsState(initial = "today")
+    val todoShowDone by Graph.prefs.todoShowDoneFlow.collectAsState(initial = true)
+    var scopeMenu by remember { mutableStateOf(false) }
     var showLogout by remember { mutableStateOf(false) }
     // 精确闹钟授权态随 onResume 重读（从系统授权页回来后界面即刷新）
     var exactGranted by remember { mutableStateOf(ReminderScheduler.canExact(context)) }
@@ -119,7 +126,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 Section("账号") {
@@ -266,6 +273,56 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
+                Section("桌面小组件") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("待办范围：${if (todoScope == "all") "全部" else "今日"}")
+                        Box {
+                            TextButton(onClick = { scopeMenu = true }) { Text("修改") }
+                            DropdownMenu(expanded = scopeMenu, onDismissRequest = { scopeMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("今日") },
+                                    onClick = {
+                                        scopeMenu = false
+                                        scope.launch {
+                                            Graph.prefs.setTodoScope("today")
+                                            WidgetsUpdater.refreshAll(context)
+                                        }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("全部") },
+                                    onClick = {
+                                        scopeMenu = false
+                                        scope.launch {
+                                            Graph.prefs.setTodoScope("all")
+                                            WidgetsUpdater.refreshAll(context)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("显示已完成：${if (todoShowDone) "显示" else "隐藏"}")
+                        Switch(
+                            checked = todoShowDone,
+                            onCheckedChange = { v ->
+                                scope.launch {
+                                    Graph.prefs.setTodoShowDone(v)
+                                    WidgetsUpdater.refreshAll(context)
+                                }
+                            },
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                    Text(
+                        "卡片放置即占满整行宽，桌面仅允许一张（多余的那张会提示移除）；卡片上直接勾选完成并同步",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
                 Section("安全（生产 HTTPS）") {
                     Text(
                         if (caImported) "已导入服务器 CA 证书（HTTPS 钉扎生效）" else "未导入 CA（本地联调 HTTP 明文可用）",
@@ -343,12 +400,17 @@ private const val HONOR_GUIDE =
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    // T-146 Apple 化：卡片大圆角 + 充足内边距，节标题收窄字距（留白节奏）
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                letterSpacing = 0.2.sp,
+            )
             content()
         }
     }

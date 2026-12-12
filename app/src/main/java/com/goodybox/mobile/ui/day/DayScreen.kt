@@ -60,6 +60,7 @@ import java.util.Locale
 fun DayScreen(
     date: String,
     onBack: () -> Unit,
+    onAddTodo: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val localDate = remember(date) {
@@ -68,7 +69,6 @@ fun DayScreen(
     val tasks by Graph.repo.observeDate(localDate.toString()).collectAsState(initial = emptyList())
 
     var editing by remember { mutableStateOf<TaskEntity?>(null) }
-    var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TaskEntity?>(null) }
 
     Scaffold(
@@ -98,7 +98,8 @@ fun DayScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { adding = true }) {
+            // T-145b 用户决议：+ 跳转独立新增页，不再弹卡片对话框
+            FloatingActionButton(onClick = { onAddTodo(localDate.toString()) }) {
                 Icon(Icons.Filled.Add, contentDescription = "新增待办")
             }
         },
@@ -114,11 +115,13 @@ fun DayScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(tasks, key = { it.uuid }) { t ->
+                    // 增删/重排随 animateItem 平滑落位（T-146），入场的淡入由导航转场承担
                     TaskRow(
+                        modifier = Modifier.animateItem(),
                         task = t,
                         onToggle = { scope.launch { Graph.repo.toggleDone(t.uuid) } },
                         onClick = { editing = t },
@@ -129,11 +132,10 @@ fun DayScreen(
         }
     }
 
-    if (adding || editing != null) {
+    if (editing != null) {
         TaskEditor(
-            existing = editing.takeIf { !adding },
+            existing = editing,
             onDismiss = {
-                adding = false
                 editing = null
             },
             onSave = { title, desc, done, time, remind ->
@@ -147,7 +149,6 @@ fun DayScreen(
                         time = time,
                         remindMinutes = remind,
                     )
-                    adding = false
                     editing = null
                 }
             },
@@ -175,6 +176,7 @@ fun DayScreen(
 @Composable
 private fun TaskRow(
     task: TaskEntity,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit,
     onClick: () -> Unit,
     onDelete: () -> Unit,
@@ -190,7 +192,7 @@ private fun TaskRow(
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = task.done, onCheckedChange = { onToggle() })
@@ -237,7 +239,7 @@ private fun TaskRow(
     }
 }
 
-private val REMIND_OPTIONS: List<Pair<Int, String>> = listOf(
+internal val REMIND_OPTIONS: List<Pair<Int, String>> = listOf(
     -1 to "跟随默认",
     0 to "不提醒",
     5 to "提前 5 分钟",
@@ -251,7 +253,7 @@ private val REMIND_OPTIONS: List<Pair<Int, String>> = listOf(
     720 to "提前 12 小时",
 )
 
-private fun remindLabel(v: Int): String =
+internal fun remindLabel(v: Int): String =
     REMIND_OPTIONS.firstOrNull { it.first == v }?.second ?: "提前 $v 分钟"
 
 @OptIn(ExperimentalMaterial3Api::class)

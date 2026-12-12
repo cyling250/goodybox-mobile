@@ -10,6 +10,12 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 前台常驻同步服务（T-147）：specialUse 无 dataSync 的 6 小时/日 时长限制
+         （自签 APK 不上商店；subtype 在 service property 备注用途） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".GoodyBoxApp"
@@ -47,6 +53,27 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/todo_list_widget_info" />
         </receiver>
+
+        <!-- 勾选跳板（NoDisplay）：activity 启动系统必解冻，绕开冻结器对广播动作的押后；
+             独立 task + 不入最近任务 + noHistory——勾完即逝，不把主 App 顶到前台 -->
+        <activity
+            android:name=".widget.WidgetActionActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
+        <!-- 前台常驻同步（T-147）：前台态进程不被冻结/清理，长轮询后台真实存活；
+             specialUse 免 dataSync 6 小时/日 时长限制（subtype 备注用途） -->
+        <service
+            android:name=".sync.SyncForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="待办云同步长轮询：跨端 30 秒内可见，单用户自建服务端" />
+        </service>
 
         <!-- 开机/时间变化后重排全部未来提醒（受保护系统广播，非导出亦可送达） -->
         <receiver
