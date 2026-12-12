@@ -18,3 +18,6 @@ captures/
 
 # 杂项
 .DS_Store
+
+# Kotlin 会话产物（T-143 遗留补漏）
+.kotlin/

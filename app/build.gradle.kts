@@ -14,8 +14,8 @@ android {
         applicationId = "com.goodybox.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.3.0-m3"
+        versionCode = 2
+        versionName = "0.8.0"
     }
 
     buildTypes {
