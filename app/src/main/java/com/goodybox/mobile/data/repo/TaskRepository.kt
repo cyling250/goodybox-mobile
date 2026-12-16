@@ -71,11 +71,14 @@ class TaskRepository(
     /** 与桌面同口径：8 位 hex 条目 id（协议 §3 uuid 命名空间） */
     private fun newUuid(): String {
         val bytes = ByteArray(4)
-        SecureRandom().nextBytes(bytes)
+        SECURE_RANDOM.nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private companion object {
         const val TAG = "goodybox-repo"
+
+        /** SecureRandom 单例（线程安全复用），避免每次生成 id 都新建 */
+        val SECURE_RANDOM = SecureRandom()
     }
 }

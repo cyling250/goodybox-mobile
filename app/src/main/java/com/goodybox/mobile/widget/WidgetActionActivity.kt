@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import androidx.glance.action.ActionParameters
 import com.goodybox.mobile.Graph
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,26 +23,18 @@ class WidgetActionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         finish()
-        // Glance actionStartActivity 的参数传递口径做双路解析 + 全量日志：
-        // 主路 intent.getStringExtra(key.name)，兜底遍历 extras 取首个形如 uuid 的字符串
-        val extras = intent?.extras
-        var uuid = intent?.getStringExtra(KEY_UUID.name)
-        if (uuid.isNullOrBlank() && extras != null) {
-            for (key in extras.keySet()) {
-                val v = extras.getString(key)
-                if (v != null && v.length == 36 && v.count { it == '-' } == 4) {
-                    uuid = v
-                    break
-                }
-            }
-        }
-        android.util.Log.i(
-            "goodybox-widget",
-            "WidgetActionActivity uuid=$uuid data=${intent?.data} extraKeys=${extras?.keySet()?.toList()}",
-        )
+        // Glance actionStartActivity 主路传参：intent.getStringExtra(key.name)。
+        // 历史兜底已删：「36 字符 + 4 连字符」的 UUID 启发式永不命中——本 App 条目
+        // id 是 8 位 hex（协议 §3），不是标准 UUID
+        val uuid = intent?.getStringExtra(KEY_UUID.name)
         if (uuid.isNullOrBlank()) return
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-            Graph.repo.toggleDone(uuid)
+            // 工单 M1：跳板 activity 已 finish，落库异常就地收口进 lastError，不再崩进程
+            runCatching { Graph.repo.toggleDone(uuid) }.onFailure { e ->
+                if (e is CancellationException) throw e // 工单 M2：取消不吞，原样上抛
+                android.util.Log.e("goodybox-widget", "widget 勾选失败 uuid=$uuid", e)
+                Graph.engine.reportError("勾选失败：${e.message ?: "未知错误"}")
+            }
         }
     }
 

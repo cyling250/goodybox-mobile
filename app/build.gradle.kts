@@ -34,6 +34,13 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        unitTests {
+            // 存量单测（SyncEngineTest 等）在 JVM 上跑会碰到 android.util.Log 未 mock；
+            // 默认值模式让 Log/文本工具类静默返回 0/false/null，不再全红（工单 M2）
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 dependencies {

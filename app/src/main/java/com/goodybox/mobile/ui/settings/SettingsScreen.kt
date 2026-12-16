@@ -25,6 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +52,7 @@ import com.goodybox.mobile.data.remote.Network
 import com.goodybox.mobile.remind.ReminderScheduler
 import com.goodybox.mobile.ui.theme.GoodyPalette
 import com.goodybox.mobile.widget.WidgetsUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -62,7 +65,12 @@ import java.time.format.DateTimeFormatter
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    // 工单 M4：复用 MainActivity(AppRoot) 的 SnackbarHost 通道——成功反馈从列表
+    // 尾部条目改走 Snackbar，操作后立刻在屏幕底部可见，不再要求用户滚到页尾找
+    snackbarHostState: SnackbarHostState,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -75,7 +83,8 @@ fun SettingsScreen(onBack: () -> Unit) {
     var caImported by remember { mutableStateOf(false) }
     var deviceNameDraft by remember(deviceName) { mutableStateOf(deviceName) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    // 尾部条目只承载错误类提示（证书解析失败等）；成功类一律走 Snackbar（工单 M4）
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var defaultRemindMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
     val themeId by Graph.prefs.calendarThemeFlow.collectAsState(initial = "paper")
@@ -102,12 +111,19 @@ fun SettingsScreen(onBack: () -> Unit) {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull()?.takeIf { it.contains("BEGIN CERTIFICATE") }?.let { pem ->
-                Graph.prefs.setCaPem(pem)
-                Graph.rebuildNetwork()
-                caImported = true
-                message = "CA 已导入，HTTPS 钉扎生效"
+                // 工单 M1：导入前试构建 TrustManager，坏证书当场拒绝、不落盘
+                // （坏 CA 曾致 rebuildNetwork 崩溃并落盘成启动循环）
+                if (runCatching { Network.caTrustManager(pem) }.isSuccess) {
+                    Graph.prefs.setCaPem(pem)
+                    Graph.rebuildNetwork()
+                    caImported = true
+                    // 成功反馈走 Snackbar（工单 M4）：钉扎生效属安全语义，用 Long 多留几秒
+                    snackbarHostState.showSnackbar("CA 已导入，HTTPS 钉扎生效", duration = SnackbarDuration.Long)
+                } else {
+                    errorMessage = "证书无法解析"
+                }
             } ?: run {
-                message = "所选文件不是 PEM 证书"
+                errorMessage = "所选文件不是 PEM 证书"
             }
         }
     }
@@ -146,7 +162,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     TextButton(onClick = {
                         scope.launch {
                             Graph.prefs.setDeviceName(deviceNameDraft.trim())
-                            message = "设备名已保存"
+                            snackbarHostState.showSnackbar("设备名已保存", duration = SnackbarDuration.Short)
                         }
                     }) { Text("保存设备名") }
                 }
@@ -180,7 +196,16 @@ fun SettingsScreen(onBack: () -> Unit) {
                         )
                     }
                     Button(
-                        onClick = { scope.launch { Graph.engine.requestSyncNow() } },
+                        onClick = {
+                            scope.launch {
+                                // 工单 M1：立即同步的未预期异常就地收口（reconcile 兜底之外的第二道）
+                                runCatching { Graph.engine.requestSyncNow() }.onFailure { e ->
+                                    if (e is CancellationException) throw e // 工单 M2：取消不吞，原样上抛
+                                    android.util.Log.e("goodybox-ui", "立即同步失败", e)
+                                    Graph.engine.reportError("同步失败：${e.message ?: "未知错误"}")
+                                }
+                            }
+                        },
                         enabled = !syncState.syncing,
                     ) { Text(if (syncState.syncing) "同步中…" else "立即同步") }
                 }
@@ -199,7 +224,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                                             themeMenu = false
                                             scope.launch {
                                                 Graph.prefs.setCalendarTheme(id)
-                                                ReminderScheduler.recomputeAll(context)
+                                                // 工单 M3：配色与提醒时点无关，不再全量重排闹钟；
+                                                // 仅刷小组件色板
                                                 WidgetsUpdater.refreshAll(context)
                                             }
                                         },
@@ -338,7 +364,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     Graph.prefs.setCaPem(null)
                                     Graph.rebuildNetwork()
                                     caImported = false
-                                    message = "CA 已清除"
+                                    // 钉扎被撤除同样是安全语义，Long 多留几秒（工单 M4）
+                                    snackbarHostState.showSnackbar("CA 已清除", duration = SnackbarDuration.Long)
                                 }
                             }) { Text("清除") }
                         }
@@ -356,7 +383,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (busy) "退出中…" else "退出登录") }
             }
-            message?.let {
+            errorMessage?.let {
                 item {
                     Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 }
@@ -376,7 +403,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                         busy = true
                         // 服务端注销尽力而为（401 已失效也照样走本地清理）
                         runCatching { Network.call { Graph.api.logout(EmptyBody) } }
-                        Graph.engine.wipeLocalData()
+                        // 工单 M1：本地清理失败也收口，登出流程照常走完
+                        runCatching { Graph.engine.wipeLocalData() }.onFailure { e ->
+                            if (e is CancellationException) throw e // 工单 M2：取消不吞，原样上抛
+                            android.util.Log.e("goodybox-ui", "退出清理失败", e)
+                            Graph.engine.reportError("退出清理失败：${e.message ?: "未知错误"}")
+                        }
                         Graph.prefs.clearSession()
                         Graph.clearSession()
                         busy = false

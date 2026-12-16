@@ -57,7 +57,8 @@ object Graph {
         if (::engine.isInitialized) return
         app = application
         sessionToken = runBlocking { prefs.token() }
-        apiInstance = Network.createApi(prefs, ::sessionTokenProvider)
+        // engine 先于 api 装配：apiProvider 是惰性 lambda（请求时才解引用），顺序无行为差异；
+        // 且 api 回退需要先把 lastError 写进 engine（工单 M1）
         engine = SyncEngine(
             taskDao = db.taskDao(),
             mirrorDao = db.mirrorDao(),
@@ -70,6 +71,7 @@ object Graph {
             WidgetsUpdater.refreshAll(app)
         }
         repo = TaskRepository(db, engine, app)
+        installNetwork()
         // 401 桥：引擎的登录失效信号 → 全局事件（UI 统一收口清会话并导回登录页）
         appScope.launch {
             engine.loginExpired.collect {
@@ -92,6 +94,19 @@ object Graph {
 
     /** 换服务器地址 / 导入 CA 后调用：重建 OkHttp+Retrofit */
     fun rebuildNetwork() {
-        apiInstance = Network.createApi(prefs, ::sessionTokenProvider)
+        installNetwork()
     }
+
+    /** 工单 M1 启动防御：api 构建失败（坏地址/坏 CA）回退安全占位——App 照常启动，请求以普通失败收场 */
+    private fun installNetwork() {
+        apiInstance = runCatching { Network.createApi(prefs, ::sessionTokenProvider) }
+            .getOrNull()
+            ?: Network.placeholderApi(::sessionTokenProvider).also {
+                engine.reportError(NETWORK_FALLBACK_MESSAGE)
+            }
+    }
+
+    /** 网络回退时写进 lastError 的呈现文案（设置页「上次错误」等现有通道可见） */
+    private const val NETWORK_FALLBACK_MESSAGE =
+        "服务器地址或 CA 证书无效，已暂停请求；请退出登录后在登录页修正服务器地址"
 }

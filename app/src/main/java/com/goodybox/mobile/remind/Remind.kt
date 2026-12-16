@@ -86,10 +86,16 @@ object ReminderScheduler {
         val defaultRemind = prefs.defaultRemindMinutes()
         val now = LocalDateTime.now()
         val scheduled = mutableSetOf<String>()
+        val missed = mutableListOf<TaskEntity>()
         for (t in tasks) {
             if (t.done) continue
             val trigger = triggerOf(t, defaultRemind) ?: continue
-            if (!trigger.isAfter(now)) continue // 已错过的时点不补排
+            if (!trigger.isAfter(now)) {
+                // 工单 M3 错过补发：trigger 已过＋未通知（多发生在关机/进程被杀期间），
+                // 收进汇总补发；已弹过的由 notified 挡住，不会重复补发
+                if (!t.notified) missed.add(t)
+                continue // 已错过的时点不补排
+            }
             val at = trigger.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val pi = pendingIntent(context, t.uuid)
             if (canExact(context)) {
@@ -101,10 +107,16 @@ object ReminderScheduler {
             scheduled.add(t.uuid)
         }
         sp.edit().putStringSet(SP_KEY, scheduled).apply()
+
+        // 工单 M3：错过条目聚合补发一条汇总通知，发出成功才落 notified——
+        // 发送失败（通知总开关关/异常）留待下次重算重试，防静默丢失
+        if (missed.isNotEmpty() && ReminderNotifications.showMissedSummary(context, missed)) {
+            for (t in missed) Graph.db.taskDao().markNotified(t.uuid)
+        }
     }
 
-    /** null = 该条目不应设提醒（全天/不提醒/时间非法） */
-    private fun triggerOf(t: TaskEntity, defaultRemind: Int): LocalDateTime? {
+    /** null = 该条目不应设提醒（全天/不提醒/时间非法）。internal 仅为单测可见（工单 M2），函数体零改动 */
+    internal fun triggerOf(t: TaskEntity, defaultRemind: Int): LocalDateTime? {
         if (t.time.isBlank()) return null
         if (t.remindMinutes == 0) return null
         val lead = if (t.remindMinutes == -1) defaultRemind else t.remindMinutes
@@ -167,6 +179,12 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 object ReminderNotifications {
+    /** 错过汇总通知的固定 notify id（错开 uuid.hashCode() 的随机域，防与单条提醒互撞） */
+    private const val MISSED_NOTIFY_ID = 730_000
+
+    /** 汇总正文最多列出的条数，超出以计数收尾，避免长列表撑爆下拉栏 */
+    private const val MISSED_BODY_MAX = 10
+
     fun showReminder(context: Context, task: TaskEntity) {
         val nm = NotificationManagerCompat.from(context)
         if (!nm.areNotificationsEnabled()) return
@@ -194,5 +212,44 @@ object ReminderNotifications {
             .setContentIntent(contentPi)
             .build()
         runCatching { nm.notify(task.uuid.hashCode(), notification) }
+    }
+
+    /**
+     * 错过提醒汇总（工单 M3）：重算时发现「trigger 已过＋未通知＋未完成」的条目，
+     * 聚合成一条通知（计数标题＋逐条标题/日期），复用现有提醒渠道，不逐条轰炸。
+     * 返回是否成功发出——总开关关闭或发送抛错时为 false，调用方据此不落 notified，
+     * 留待下次重算重试；并发重算撞车时同 id 通知互相覆盖，天然只留一条。
+     */
+    fun showMissedSummary(context: Context, tasks: List<TaskEntity>): Boolean {
+        if (tasks.isEmpty()) return false
+        val nm = NotificationManagerCompat.from(context)
+        if (!nm.areNotificationsEnabled()) return false
+        val title = "有 ${tasks.size} 条错过的提醒"
+        val body = buildString {
+            tasks.take(MISSED_BODY_MAX).forEach { t ->
+                append("· ").append(t.title.ifBlank { t.text })
+                append("（").append(t.date)
+                if (t.time.isNotBlank()) append(" ").append(t.time)
+                append("）\n")
+            }
+            if (tasks.size > MISSED_BODY_MAX) append("…共 ${tasks.size} 条")
+        }.trim()
+        val open = Intent(context, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val contentPi = PendingIntent.getActivity(
+            context, MISSED_NOTIFY_ID, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .build()
+        return runCatching { nm.notify(MISSED_NOTIFY_ID, notification) }.isSuccess
     }
 }

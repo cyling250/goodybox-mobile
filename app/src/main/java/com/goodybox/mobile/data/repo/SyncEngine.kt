@@ -44,9 +44,9 @@ data class SyncState(
  * 无基线不判时间戳、等拉取后定性）；对账次序 = 检测 → 分页拉取 → 定性 → 推送。
  */
 class SyncEngine(
-    taskDao: TaskDao,
-    mirrorDao: MirrorDao,
-    pendingDao: PendingDao,
+    private val taskDao: TaskDao,
+    private val mirrorDao: MirrorDao,
+    private val pendingDao: PendingDao,
     private val prefs: SyncPrefs,
     private val apiProvider: () -> ApiService,
     /** 对账成功后的钩子（生产装配 = 重排提醒闹钟；测试 = 空实现） */
@@ -62,15 +62,16 @@ class SyncEngine(
         private const val BACKOFF_CAP_MS = 300_000L
     }
 
-    private val taskDao = taskDao
-    private val mirrorDao = mirrorDao
-    private val pendingDao = pendingDao
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
 
     private val _state = MutableStateFlow(SyncState())
     val state: StateFlow<SyncState> = _state.asStateFlow()
+
+    /** 工单 M1：外部收口写入（Graph 网络回退 / UI 兜底），复用 lastError 呈现通道 */
+    fun reportError(message: String) {
+        _state.update { it.copy(lastError = message) }
+    }
 
     /** 登录失效信号（协议 §1：收到 401 即终止同步会话），UI 层导回登录页 */
     val loginExpired = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -193,6 +194,15 @@ class SyncEngine(
                 _state.update { it.copy(lastError = e.message ?: "服务器错误", pendingCount = pendingDao.all().size) }
             } catch (e: IOException) {
                 _state.update { it.copy(lastError = e.message ?: "网络错误", pendingCount = pendingDao.all().size) }
+            } catch (e: CancellationException) {
+                throw e // 协程取消照常上抛，不被下面的兜底吞掉
+            } catch (e: Exception) {
+                // 工单 M1：未预期 RuntimeException（DAO/解码竞态等）不外泄击穿调用方
+                // （MainActivity 的 LaunchedEffect 等），收进 lastError 呈现
+                android.util.Log.e(TAG, "对账未预期异常", e)
+                _state.update {
+                    it.copy(lastError = "同步异常：${e.message ?: e.javaClass.simpleName}", pendingCount = pendingDao.all().size)
+                }
             } finally {
                 _state.update { it.copy(syncing = false) }
             }

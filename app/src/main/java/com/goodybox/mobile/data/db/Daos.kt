@@ -20,16 +20,6 @@ interface TaskDao {
     )
     fun observeCounts(start: String, end: String): Flow<List<DateCount>>
 
-    /** 同上的一次性查询（小组件刷新用） */
-    @Query(
-        "SELECT date, COUNT(*) AS cnt, CAST(SUM(CASE WHEN done THEN 1 ELSE 0 END) AS INTEGER) AS doneCnt " +
-            "FROM tasks WHERE date BETWEEN :start AND :end GROUP BY date"
-    )
-    suspend fun countsBetween(start: String, end: String): List<DateCount>
-
-    @Query("SELECT * FROM tasks")
-    fun observeAll(): Flow<List<TaskEntity>>
-
     @Query("SELECT * FROM tasks")
     suspend fun all(): List<TaskEntity>
 

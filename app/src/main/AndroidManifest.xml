@@ -14,22 +14,27 @@
          （自签 APK 不上商店；subtype 在 service property 备注用途） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 关云备份（工单 M3）：token/deviceId/CA 证书明文存 DataStore，备份迁移会整体带走；
+         本 App 数据云端可恢复，关备份零实质损失 -->
     <application
         android:name=".GoodyBoxApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!-- 工单 M4 键盘遮挡：MainActivity 未开 enableEdgeToEdge（targetSdk 35 在
+             Android 15+ 强制 edge-to-edge，IME insets 直接可读）；adjustResize 保证
+             Android 15 以下（装饰层吃掉 insets）机器弹键盘时窗口收缩，配合新增页的
+             verticalScroll + imePadding 让表单底部字段始终可达 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

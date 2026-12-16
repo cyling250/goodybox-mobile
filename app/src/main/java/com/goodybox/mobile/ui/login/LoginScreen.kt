@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,8 +41,10 @@ import com.goodybox.mobile.data.remote.ApiException
 import com.goodybox.mobile.data.remote.AuthRequest
 import com.goodybox.mobile.data.remote.LoginExpiredException
 import com.goodybox.mobile.data.remote.Network
+import com.goodybox.mobile.ui.LoginValidator
 import com.goodybox.mobile.ui.theme.GoodyMotion
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
 /**
@@ -54,9 +57,11 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
     val prefs = Graph.prefs
 
     var serverUrl by remember { mutableStateOf(UserPrefs.DEFAULT_SERVER_URL) }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var invite by remember { mutableStateOf("") }
+    // 工单 M3：三输入字段改 rememberSaveable，转屏/进程回收不再丢输入
+    // （serverUrl/deviceName 走 LaunchedEffect 回填，保持 remember）
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var invite by rememberSaveable { mutableStateOf("") }
     var deviceName by remember { mutableStateOf("") }
     var isRegister by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -67,15 +72,22 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
         deviceName = prefs.deviceName()
     }
 
+    // 工单 M3 明文警示：地址为 http:// 且主机非本机联调地址时，输入框下常驻一行提醒。
+    // 主机解析沿用 LoginValidator 的 OkHttp 口径（host 已规范化小写）；
+    // 解析失败的地址不在此警示，由提交时的地址校验兜底
+    val plainHttpHost = remember(serverUrl) {
+        val url = serverUrl.trim().toHttpUrlOrNull()
+        url?.takeIf { it.scheme == "http" && it.host !in LOCAL_HTTP_EXEMPT_HOSTS }?.host
+    }
+
     fun submit() {
         val name = username.trim()
         val pass = password
-        if (name.isBlank() || pass.isBlank()) {
-            error = "用户名和密码不能为空"
-            return
-        }
-        if (isRegister && invite.isNotBlank() && invite.trim().length < 4) {
-            error = "邀请码看起来不对，请核对后重试"
+        // 工单 M2：三段校验抽到 LoginValidator（纯函数可单测），语义与原屏逐字一致
+        val url = serverUrl.trim() // 校验通过后落盘用的规范化地址（原实现同名变量）
+        val validationError = LoginValidator.validate(serverUrl, name, pass, isRegister, invite)
+        if (validationError != null) {
+            error = validationError
             return
         }
         scope.launch {
@@ -94,7 +106,7 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                 } else {
                     Network.call { Graph.api.login(request) }
                 }
-                prefs.saveSession(serverUrl.trim(), resp.token, resp.deviceId, name)
+                prefs.saveSession(url, resp.token, resp.deviceId, name)
                 prefs.setDeviceName(device)
                 Graph.setSession(resp.token)
                 Graph.rebuildNetwork() // baseUrl 可能已改，重建网络层
@@ -140,6 +152,14 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (plainHttpHost != null) {
+            Text(
+                "当前使用明文 HTTP 传输，建议服务器启用 HTTPS",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         OutlinedTextField(
             value = username,
             onValueChange = { username = it },
@@ -205,3 +225,6 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
         }
     }
 }
+
+/** 明文 HTTP 不警示的本机联调地址（模拟器映射 / 本机回环），其余 http 主机一律提示 */
+private val LOCAL_HTTP_EXEMPT_HOSTS = setOf("10.0.2.2", "127.0.0.1", "localhost")
