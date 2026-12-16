@@ -51,3 +51,4 @@
 - 维护智能体：Agent_20261214120000
 
 - 2026-12-14 19:5x Agent_20261214120000 ｜ 全板块 ｜ 初建 ｜ mobile 仓 handover 初版（快照/T-152（原编 T-150 撞号重编）/坑 P-001~003/台账）＋ optimization/ledger.md 初建（M1-M5 运行记录）
+- 2026-12-16 21:1x Agent_20261216201200 ｜ git(批次提交推送 d08c2e0 走代理) / 测试(gradle :app:testDebugUnitTest 55 绿，jdk21+D:\Gradle\gradle-8.10.2) / handover(T-150→T-152 撞号重编随桌面仓线、docs/ 首次入库) ｜ 用户令「本地和远程合并…推送，提交」：T-152 mobile 批次入库推送（12-14 批完成未提交，今日三仓统一收尾） ｜ gradle 不在 PATH 且 D:\Gradle 直下无 bin——实为 gradle-8.10.2\bin（P-002 再证）；desktop 仓无 gh CLI，release 走 REST+curl
