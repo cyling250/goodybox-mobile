@@ -253,4 +253,37 @@ class SyncEngineTest {
         assertEquals("服务端版本", mirrorDao.byUuid("both1")!!.title)
         assertTrue(api.pushCalls.isEmpty())
     }
+
+    @Test
+    fun `推送全量成功且游标连续时推进本地游标消除回声拉取`() = runTest {
+        val taskDao = FakeTaskDao()
+        val mirrorDao = FakeMirrorDao()
+        val pendingDao = FakePendingDao()
+        val prefs = FakePrefs().apply { cursor = 10 }
+        taskDao.upsert(localTask("seq1", title = "连续提交"))
+        val api = FakeApi()
+        api.pullHandler = { c, _ -> PullResponse(emptyList(), c) }
+        api.pushHandler = { req -> PushResponse(req.items.map { true }, 11) }
+        val engine = SyncEngine(taskDao, mirrorDao, pendingDao, prefs, { api })
+        engine.reconcile()
+
+        assertEquals(11L, prefs.cursor)
+    }
+
+    @Test
+    fun `推送期间存在并发空洞时不快进游标避免漏拉他端变更`() = runTest {
+        val taskDao = FakeTaskDao()
+        val mirrorDao = FakeMirrorDao()
+        val pendingDao = FakePendingDao()
+        val prefs = FakePrefs().apply { cursor = 10 }
+        taskDao.upsert(localTask("gap1", title = "并发写入"))
+        val api = FakeApi()
+        api.pullHandler = { c, _ -> PullResponse(emptyList(), c) }
+        // 服务端返回 12（中间 rev=11 属于其他设备的并发提交）
+        api.pushHandler = { req -> PushResponse(req.items.map { true }, 12) }
+        val engine = SyncEngine(taskDao, mirrorDao, pendingDao, prefs, { api })
+        engine.reconcile()
+
+        assertEquals(10L, prefs.cursor)
+    }
 }

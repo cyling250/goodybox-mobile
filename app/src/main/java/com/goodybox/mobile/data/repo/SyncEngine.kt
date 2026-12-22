@@ -1,5 +1,6 @@
 package com.goodybox.mobile.data.repo
 
+import com.goodybox.mobile.data.crypto.E2eeCrypto
 import com.goodybox.mobile.data.db.MirrorDao
 import com.goodybox.mobile.data.db.MirrorEntity
 import com.goodybox.mobile.data.db.PendingDao
@@ -58,8 +59,9 @@ class SyncEngine(
         private const val TAG = "goodybox-sync"
         private const val PUSH_BATCH = 100
         private const val DEBOUNCE_MS = 3_000L
-        private const val BACKOFF_START_MS = 30_000L
-        private const val BACKOFF_CAP_MS = 300_000L
+        // 与桌面端唤醒通道对齐（5s→10s→20s→40s→60s），切网恢复秒级重连
+        private const val BACKOFF_START_MS = 5_000L
+        private const val BACKOFF_CAP_MS = 60_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -235,10 +237,17 @@ class SyncEngine(
     /** §4.1 增量拉取：循环拉取直到 changes 为空，每页应用后再拉下一页 */
     private suspend fun pullAll() {
         var cursor = prefs.syncCursor()
+        val key = prefs.e2eeKey()
         while (true) {
             val resp = Network.call { apiProvider().pull(cursor) }
             if (resp.changes.isEmpty()) break
-            for (item in resp.changes) applyRemote(item)
+            for (raw in resp.changes) {
+                val (decoded, ok) = E2eeCrypto.decryptSyncItem(raw, key)
+                if (!ok) {
+                    _state.update { it.copy(lastError = "存在端到端加密条目无法解密，请核对同步加密口令") }
+                }
+                applyRemote(decoded)
+            }
             cursor = resp.cursor
             prefs.setSyncCursor(cursor)
         }
@@ -334,7 +343,12 @@ class SyncEngine(
             dropped.forEach { pendingDao.delete(it.uuid) }
             if (work.isEmpty()) continue
 
-            val resp = Network.call { apiProvider().push(PushRequest(work.map { it.item })) }
+            val cursorBefore = prefs.syncCursor()
+            val key = prefs.e2eeKey()
+            val wireItems = work.map { w ->
+                if (key != null) E2eeCrypto.encryptSyncItem(w.item, key) else w.item
+            }
+            val resp = Network.call { apiProvider().push(PushRequest(wireItems)) }
             var appliedCount = 0
             work.forEachIndexed { idx, w ->
                 val applied = resp.applied.getOrNull(idx) ?: false
@@ -345,12 +359,30 @@ class SyncEngine(
                     pendingDao.delete(w.pending.uuid)
                 }
             }
+            // 无损游标快进：仅当全批 applied=true 且服务端游标恰好等于 cursorBefore + appliedCount
+            //（证明拉推之间没有其他设备提交并发 rev）时推进本地游标，消除自推回声拉取；
+            // 否则保持旧游标并触发一次防抖补拉以尽快收敛并发变更
+            if (appliedCount == work.size && resp.cursor == cursorBefore + appliedCount) {
+                prefs.setSyncCursor(resp.cursor)
+            } else if (appliedCount < work.size || resp.cursor > cursorBefore + appliedCount) {
+                requestSync()
+            }
             if (appliedCount == 0) {
                 // 全部 applied:false → 服务端已有更新版本；终止本轮，下轮对账先拉后解（防死循环）
                 _state.update { it.copy(pendingCount = pendingDao.all().size) }
                 return
             }
         }
+    }
+
+    /** 启用/更换 E2EE 口令后：重置本地镜像并触发全量加密同步 */
+    suspend fun reencryptAndSync() {
+        mutex.withLock {
+            mirrorDao.deleteAll()
+            pendingDao.deleteAll()
+        }
+        prefs.setSyncCursor(0)
+        reconcile()
     }
 
     private fun contentEquals(t: TaskEntity, m: MirrorEntity): Boolean =

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +72,7 @@ import java.time.format.DateTimeFormatter
 fun CalendarScreen(
     onOpenDay: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRemote: () -> Unit = {},
     onAddTodo: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -103,6 +105,9 @@ fun CalendarScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenRemote) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "远程管家")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "设置")
                     }

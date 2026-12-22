@@ -60,16 +60,9 @@ object Network {
      * 登录后崩溃 + 下次启动崩溃循环。现 baseUrl 与 CA 构建全程 runCatching，
      * 失败返回 null，由 Graph 回退安全占位（请求以普通失败收场），不再炸启动链。
      */
-    fun createApi(prefs: UserPrefs, tokenProvider: () -> String?): ApiService? {
-        val baseUrl = runCatching {
-            runBlocking { prefs.serverUrl() }.trim()
-                .takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                ?.let { if (it.endsWith("/")) it else "$it/" }
-                ?.let { it.toHttpUrlOrNull() }
-        }.getOrNull() ?: return null
-
+    fun createHttpClient(prefs: UserPrefs, tokenProvider: () -> String?): OkHttpClient? {
         val builder = baseClient(tokenProvider)
-        val caPem = runBlocking { prefs.caPem() }
+        val caPem = runBlocking { prefs.effectiveCaPem() }
         if (!caPem.isNullOrBlank()) {
             val pinned = runCatching {
                 val trust = caTrustManager(caPem)
@@ -79,11 +72,23 @@ object Network {
             }.isSuccess
             if (!pinned) return null // 坏 CA 与坏地址同路：交 Graph 回退占位
         }
+        return builder.build()
+    }
+
+    fun createApi(prefs: UserPrefs, tokenProvider: () -> String?): ApiService? {
+        val baseUrl = runCatching {
+            runBlocking { prefs.serverUrl() }.trim()
+                .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?.let { if (it.endsWith("/")) it else "$it/" }
+                ?.let { it.toHttpUrlOrNull() }
+        }.getOrNull() ?: return null
+
+        val client = createHttpClient(prefs, tokenProvider) ?: return null
 
         return runCatching {
             Retrofit.Builder()
                 .baseUrl(baseUrl)
-                .client(builder.build())
+                .client(client)
                 .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
                 .build()
                 .create(ApiService::class.java)

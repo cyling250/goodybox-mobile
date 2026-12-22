@@ -24,3 +24,11 @@ captures/
 
 # Kotlin 会话产物（T-143 遗留补漏）
 .kotlin/
+
+# 本地构建产物与私有自签 CA 证书（不入库）
+dist/
+app/src/main/res/raw/goodybox_ca.crt
+*.key
+*.p12
+*.jks
+*.keystore

@@ -18,6 +18,7 @@ import com.goodybox.mobile.data.remote.PasswordRequest
 import com.goodybox.mobile.data.remote.PullResponse
 import com.goodybox.mobile.data.remote.PushRequest
 import com.goodybox.mobile.data.remote.PushResponse
+import com.goodybox.mobile.data.remote.UpdateManifest
 import com.goodybox.mobile.data.remote.WaitResponse
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,6 +149,25 @@ internal class FakeApi : ApiService {
     }
 
     override suspend fun health(): Response<OkResponse> = Response.success(OkResponse(true))
+
+    override suspend fun latestUpdate(platform: String): Response<UpdateManifest> =
+        Response.error(404, """{"error":"暂无可用更新"}""".toResponseBody("application/json".toMediaType()))
+
+    override suspend fun createRelayJob(
+        body: com.goodybox.mobile.data.remote.CreateRelayJobRequest,
+    ): Response<com.goodybox.mobile.data.remote.RelayJobDto> =
+        Response.success(com.goodybox.mobile.data.remote.RelayJobDto(id = body.id, commandPayload = body.payload, encrypted = body.encrypted))
+
+    override suspend fun listRelayJobs(
+        limit: Int,
+    ): Response<com.goodybox.mobile.data.remote.RelayJobListResponse> =
+        Response.success(com.goodybox.mobile.data.remote.RelayJobListResponse())
+
+    override suspend fun waitRelay(
+        since: Long,
+        role: String,
+    ): Response<com.goodybox.mobile.data.remote.RelayWaitResponse> =
+        Response.success(com.goodybox.mobile.data.remote.RelayWaitResponse(since, 0))
 
     private fun unused(): Response<AuthResponse> =
         Response.error(500, "{}".toResponseBody("application/json".toMediaType()))

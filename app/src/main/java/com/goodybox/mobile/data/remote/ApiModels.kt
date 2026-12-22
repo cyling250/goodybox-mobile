@@ -42,6 +42,7 @@ data class SyncItem(
     val done: Boolean = false,
     val time: String = "",
     val remindMinutes: Int = -1,
+    val cipher: String = "",
     val deleted: Boolean = false,
     @SerialName("updated_at") val updatedAt: Long = 0,
     val rev: Long? = null,
@@ -64,3 +65,50 @@ data class WaitResponse(val cursor: Long = 0)
 
 @Serializable
 data class ErrorBody(val error: String = "")
+
+@Serializable
+data class UpdateManifest(
+    val platform: String = "android",
+    val version: String = "",
+    val versionCode: Int = 0,
+    val filename: String = "",
+    val sha256: String = "",
+    val size: Long = 0,
+    val notes: String = "",
+    val publishedAt: String = "",
+    val downloadPath: String = "",
+)
+
+@Serializable
+data class CreateRelayJobRequest(
+    val id: String,
+    val payload: String,
+    val encrypted: Boolean = false,
+)
+
+@Serializable
+data class RelayJobDto(
+    val id: String,
+    val status: String = "pending",
+    val encrypted: Boolean = false,
+    val commandPayload: String = "",
+    val resultPayload: String = "",
+    val errorMsg: String = "",
+    val sourceDeviceId: Long = 0,
+    val workerDeviceId: Long = 0,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val expiresAt: Long = 0,
+)
+
+@Serializable
+data class RelayJobListResponse(
+    val jobs: List<RelayJobDto> = emptyList(),
+    val latestUpdatedAt: Long = 0,
+)
+
+@Serializable
+data class RelayWaitResponse(
+    val latestUpdatedAt: Long = 0,
+    val pendingCount: Int = 0,
+)
