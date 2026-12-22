@@ -8,9 +8,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.goodybox.mobile.data.crypto.E2eeCrypto
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 private val Context.goodyboxDataStore by preferencesDataStore(name = "goodybox")
 
@@ -21,6 +24,8 @@ interface SyncPrefs {
     suspend fun setSyncCursor(v: Long)
     suspend fun lastSyncAt(): Long
     suspend fun setLastSyncAt(v: Long)
+    /** 32 字节端到端加密主密钥（null = 未开启 E2EE，兼容历史明文同步与现有单测） */
+    suspend fun e2eeKey(): ByteArray? = null
 }
 
 /**
@@ -44,11 +49,12 @@ class UserPrefs(private val context: Context) : SyncPrefs {
         val CALENDAR_THEME = stringPreferencesKey("calendar_theme")
         val TODO_SCOPE = stringPreferencesKey("todo_widget_scope")
         val TODO_SHOW_DONE = booleanPreferencesKey("todo_widget_show_done")
+        val E2EE_WRAPPED_KEY = stringPreferencesKey("e2ee_wrapped_key")
     }
 
     companion object {
-        // 模拟器内访问宿主机回环的固定地址；真机由用户在登录页改成内网/服务器地址
-        const val DEFAULT_SERVER_URL = "http://10.0.2.2:18080"
+        // 默认占位地址：部署自建同步服务后在登录页修改为你的实际地址（如 https://<YOUR_SERVER_IP>:<PORT>）
+        const val DEFAULT_SERVER_URL = "https://sync.example.com:8443"
         const val DEFAULT_REMIND_MINUTES = 15 // 与桌面默认提前量一致，不随待办同步（PRD §7.3）
     }
 
@@ -69,6 +75,10 @@ class UserPrefs(private val context: Context) : SyncPrefs {
     /** 待办卡片：范围（today/all，默认今日）与是否显示已完成（默认显示） */
     val todoScopeFlow: Flow<String> = ds.data.map { it[K.TODO_SCOPE] ?: "today" }
     val todoShowDoneFlow: Flow<Boolean> = ds.data.map { it[K.TODO_SHOW_DONE] ?: true }
+    val e2eeEnabledFlow: Flow<Boolean> = ds.data.map { !it[K.E2EE_WRAPPED_KEY].isNullOrBlank() }
+
+    @Volatile
+    private var cachedE2eeKey: ByteArray? = null
 
     suspend fun serverUrl(): String = serverUrlFlow.first()
     override suspend fun token(): String? = tokenFlow.first()
@@ -78,7 +88,47 @@ class UserPrefs(private val context: Context) : SyncPrefs {
     suspend fun defaultRemindMinutes(): Int = defaultRemindFlow.first()
     override suspend fun syncCursor(): Long = syncCursorFlow.first()
     override suspend fun lastSyncAt(): Long = lastSyncFlow.first()
+    override suspend fun e2eeKey(): ByteArray? {
+        cachedE2eeKey?.let { return it }
+        val wrapped = ds.data.first()[K.E2EE_WRAPPED_KEY] ?: return null
+        val key = withContext(Dispatchers.Default) { E2eeCrypto.unwrapKeyWithKeystore(wrapped) }
+        cachedE2eeKey = key
+        return key
+    }
+
+    /** 设置独立同步加密口令：后台派生 32B 密钥 → Android Keystore 封装落盘 */
+    suspend fun setE2eePassphrase(passphrase: String): Boolean {
+        val trimmed = passphrase.trim()
+        if (trimmed.isEmpty()) {
+            clearE2eeKey()
+            return true
+        }
+        val user = username().orEmpty()
+        val derived = withContext(Dispatchers.Default) { E2eeCrypto.deriveMasterKey(user, trimmed) }
+        if (derived.size != E2eeCrypto.KEY_BYTES) return false
+        val wrapped = withContext(Dispatchers.Default) { E2eeCrypto.wrapKeyWithKeystore(derived) }
+            ?: return false
+        cachedE2eeKey = derived
+        ds.edit { it[K.E2EE_WRAPPED_KEY] = wrapped }
+        return true
+    }
+
+    suspend fun clearE2eeKey() {
+        cachedE2eeKey = null
+        ds.edit { it.remove(K.E2EE_WRAPPED_KEY) }
+    }
     suspend fun caPem(): String? = ds.data.first()[K.CA_PEM]
+
+    /** 随包内置的自建 CA 证书（res/raw/goodybox_ca.crt），供开箱即用 HTTPS 钉扎 */
+    fun bundledCaPem(): String? = runCatching {
+        val resId = context.resources.getIdentifier("goodybox_ca", "raw", context.packageName)
+        if (resId == 0) return null
+        context.resources.openRawResource(resId).bufferedReader().use { it.readText() }
+            .takeIf { it.contains("BEGIN CERTIFICATE") }
+    }.getOrNull()
+
+    /** 生效 CA：用户手动导入优先，否则回退内置自建 CA */
+    suspend fun effectiveCaPem(): String? = caPem()?.takeIf { it.isNotBlank() } ?: bundledCaPem()
     suspend fun calendarTheme(): String = calendarThemeFlow.first()
     suspend fun todoScope(): String = todoScopeFlow.first()
     suspend fun todoShowDone(): Boolean = todoShowDoneFlow.first()

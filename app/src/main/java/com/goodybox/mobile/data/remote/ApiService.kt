@@ -40,4 +40,19 @@ interface ApiService {
 
     @GET("api/v1/health")
     suspend fun health(): Response<OkResponse>
+
+    @GET("api/v1/updates/latest")
+    suspend fun latestUpdate(@Query("platform") platform: String = "android"): Response<UpdateManifest>
+
+    @POST("api/v1/relay/jobs")
+    suspend fun createRelayJob(@Body body: CreateRelayJobRequest): Response<RelayJobDto>
+
+    @GET("api/v1/relay/jobs")
+    suspend fun listRelayJobs(@Query("limit") limit: Int = 30): Response<RelayJobListResponse>
+
+    @GET("api/v1/relay/wait")
+    suspend fun waitRelay(
+        @Query("since") since: Long = 0,
+        @Query("role") role: String = "mobile",
+    ): Response<RelayWaitResponse>
 }

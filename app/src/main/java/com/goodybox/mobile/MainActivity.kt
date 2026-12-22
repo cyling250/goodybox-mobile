@@ -37,6 +37,7 @@ import com.goodybox.mobile.ui.calendar.CalendarScreen
 import com.goodybox.mobile.ui.day.AddTodoScreen
 import com.goodybox.mobile.ui.day.DayScreen
 import com.goodybox.mobile.ui.login.LoginScreen
+import com.goodybox.mobile.ui.remote.RemoteButlerScreen
 import com.goodybox.mobile.ui.settings.SettingsScreen
 import com.goodybox.mobile.ui.theme.GoodyBoxTheme
 import com.goodybox.mobile.ui.theme.GoodyMotion
@@ -183,7 +184,13 @@ fun AppRoot(openDate: String?) {
                 CalendarScreen(
                     onOpenDay = { date -> nav.navigate("day/$date") },
                     onOpenSettings = { nav.navigate("settings") },
+                    onOpenRemote = { nav.navigate("remote") },
                     onAddTodo = { date -> nav.navigate("add/$date") }, // 工单 M3：FAB 直达新增
+                )
+            }
+            composable("remote") {
+                RemoteButlerScreen(
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable("day/{date}") { entry ->

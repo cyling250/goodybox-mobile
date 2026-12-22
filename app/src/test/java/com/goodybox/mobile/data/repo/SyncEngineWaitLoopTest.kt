@@ -68,18 +68,18 @@ class SyncEngineWaitLoopTest {
         }
 
         val job = launch { engine.invokeWaitLoop() }
-        runCurrent()          // 启动 waitLoop：第 1 次调用抛 IOException → 挂在 30s 退避
-        advanceTimeBy(30_000) // 虚拟时钟走到 30s 退避终点
-        runCurrent()          // 执行边界时点任务：第 2 次调用再抛 → 挂在 60s 退避（30s×2）
-        advanceTimeBy(60_000) // 虚拟时钟走到 90s 退避终点
-        runCurrent()          // 执行边界时点任务：第 3 次成功 → reconcile → 第 4 次再抛 → 挂 30s 退避
+        runCurrent()          // 启动 waitLoop：第 1 次调用抛 IOException → 挂在 5s 退避
+        advanceTimeBy(5_000)  // 虚拟时钟走到 5s 退避终点
+        runCurrent()          // 执行边界时点任务：第 2 次调用再抛 → 挂在 10s 退避（5s×2）
+        advanceTimeBy(10_000) // 虚拟时钟走到 15s 退避终点
+        runCurrent()          // 执行边界时点任务：第 3 次成功 → reconcile → 第 4 次再抛 → 挂 5s 退避
         job.cancelAndJoin()   // 全程零真实睡眠，测试瞬时完成
 
         assertEquals(4, api.waitCalls.size)       // 2 次失败 + 1 次成功 + 1 次成功后重挂
         assertEquals(1, reconcileCount)           // 游标前进触发且只触发一次对账
         assertEquals(5L, prefs.cursor)            // 对账把游标推到 5
         assertNotNull(taskDao.byUuid("r1"))       // 对账确实落库（拉到的远端条目在本地）
-        assertEquals(90_000L, currentTime)        // 虚拟时钟恰走两段退避（30s + 60s）
+        assertEquals(15_000L, currentTime)        // 虚拟时钟恰走两段退避（5s + 10s）
     }
 
     @Test

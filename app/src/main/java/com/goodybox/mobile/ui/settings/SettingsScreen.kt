@@ -43,12 +43,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.goodybox.mobile.AuthEvent
 import com.goodybox.mobile.Graph
+import com.goodybox.mobile.data.remote.ApiException
+import com.goodybox.mobile.data.remote.AppUpdater
 import com.goodybox.mobile.data.remote.EmptyBody
 import com.goodybox.mobile.data.remote.Network
+import com.goodybox.mobile.data.remote.UpdateManifest
 import com.goodybox.mobile.remind.ReminderScheduler
 import com.goodybox.mobile.ui.theme.GoodyPalette
 import com.goodybox.mobile.widget.WidgetsUpdater
@@ -81,6 +85,20 @@ fun SettingsScreen(
     val serverUrl by Graph.prefs.serverUrlFlow.collectAsState(initial = "")
     var deviceId by remember { mutableStateOf<String?>(null) }
     var caImported by remember { mutableStateOf(false) }
+    var caBundled by remember { mutableStateOf(false) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateManifest by remember { mutableStateOf<UpdateManifest?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    val pkgInfo = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    }
+    val currentVersionName = pkgInfo?.versionName ?: "0.8.0"
+    val currentVersionCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
+        (pkgInfo?.longVersionCode ?: 2L).toInt()
+    } else {
+        @Suppress("DEPRECATION")
+        pkgInfo?.versionCode ?: 2
+    }
     var deviceNameDraft by remember(deviceName) { mutableStateOf(deviceName) }
     var busy by remember { mutableStateOf(false) }
     // 尾部条目只承载错误类提示（证书解析失败等）；成功类一律走 Snackbar（工单 M4）
@@ -93,6 +111,10 @@ fun SettingsScreen(
     val todoShowDone by Graph.prefs.todoShowDoneFlow.collectAsState(initial = true)
     var scopeMenu by remember { mutableStateOf(false) }
     var showLogout by remember { mutableStateOf(false) }
+    val e2eeEnabled by Graph.prefs.e2eeEnabledFlow.collectAsState(initial = false)
+    var showE2eeDialog by remember { mutableStateOf(false) }
+    var e2eeDraft by remember { mutableStateOf("") }
+    var e2eeBusy by remember { mutableStateOf(false) }
     // 精确闹钟授权态随 onResume 重读（从系统授权页回来后界面即刷新）
     var exactGranted by remember { mutableStateOf(ReminderScheduler.canExact(context)) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
@@ -103,6 +125,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         deviceId = Graph.prefs.deviceId()
         caImported = !Graph.prefs.caPem().isNullOrBlank()
+        caBundled = !Graph.prefs.bundledCaPem().isNullOrBlank()
     }
 
     val caPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -208,6 +231,38 @@ fun SettingsScreen(
                         },
                         enabled = !syncState.syncing,
                     ) { Text(if (syncState.syncing) "同步中…" else "立即同步") }
+                }
+            }
+            item {
+                Section("端到端加密（E2EE）") {
+                    Text(
+                        if (e2eeEnabled) "🔒 已开启（Android Keystore 硬件保护）" else "未开启（云端明文存储）",
+                    )
+                    Text(
+                        "独立同步加密口令与登录密码分离，PBKDF2 + AES-256-GCM 加密待办与手机远程管家指令，云端仅盲存密文。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                e2eeDraft = ""
+                                showE2eeDialog = true
+                            },
+                            enabled = !e2eeBusy,
+                        ) { Text(if (e2eeEnabled) "更换加密口令" else "设置加密口令") }
+                        if (e2eeEnabled) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        Graph.prefs.clearE2eeKey()
+                                        snackbarHostState.showSnackbar("已清除本机端到端加密密钥")
+                                    }
+                                },
+                                enabled = !e2eeBusy,
+                            ) { Text("清除口令") }
+                        }
+                    }
                 }
             }
             item {
@@ -349,9 +404,76 @@ fun SettingsScreen(
                 }
             }
             item {
+                Section("应用热更新") {
+                    Text(
+                        "当前版本：v$currentVersionName (code $currentVersionCode)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    updateStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !updateBusy,
+                            onClick = {
+                                scope.launch {
+                                    updateBusy = true
+                                    updateStatus = "正在向服务器检查更新…"
+                                    runCatching { Network.call { Graph.api.latestUpdate("android") } }
+                                        .onSuccess { m ->
+                                            if (m.versionCode > currentVersionCode) {
+                                                updateManifest = m
+                                                val note = if (m.notes.isNotBlank()) " · ${m.notes}" else ""
+                                                updateStatus = "发现新版本 v${m.version} (code ${m.versionCode})$note"
+                                            } else {
+                                                updateManifest = null
+                                                updateStatus = "当前已是最新版本"
+                                            }
+                                        }
+                                        .onFailure { e ->
+                                            if (e is CancellationException) throw e
+                                            updateManifest = null
+                                            updateStatus = if (e is ApiException && e.code == 404) {
+                                                "当前已是最新版本（服务端暂无更新包）"
+                                            } else {
+                                                "检查更新失败：${e.message ?: "网络异常"}"
+                                            }
+                                        }
+                                    updateBusy = false
+                                }
+                            },
+                        ) { Text(if (updateBusy) "处理中…" else "检查更新") }
+                        updateManifest?.let { m ->
+                            Button(
+                                enabled = !updateBusy,
+                                onClick = {
+                                    scope.launch {
+                                        updateBusy = true
+                                        updateStatus = "正在下载并校验 v${m.version}…"
+                                        AppUpdater.downloadAndInstall(context, m)
+                                            .onSuccess {
+                                                updateStatus = "校验通过，已唤起安装器"
+                                            }
+                                            .onFailure { e ->
+                                                updateStatus = "更新失败：${e.message ?: "未知错误"}"
+                                            }
+                                        updateBusy = false
+                                    }
+                                },
+                            ) { Text("下载并安装") }
+                        }
+                    }
+                }
+            }
+            item {
                 Section("安全（生产 HTTPS）") {
                     Text(
-                        if (caImported) "已导入服务器 CA 证书（HTTPS 钉扎生效）" else "未导入 CA（本地联调 HTTP 明文可用）",
+                        when {
+                            caImported -> "已导入自定义 CA 证书（HTTPS 钉扎生效）"
+                            caBundled -> "已内置自建 CA 证书（HTTPS 钉扎自动生效）"
+                            else -> "未导入 CA（本地联调 HTTP 明文可用）"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -418,6 +540,53 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLogout = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showE2eeDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!e2eeBusy) showE2eeDialog = false },
+            title = { Text("设置同步加密口令（E2EE）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "请与 Windows 桌面端输入相同的独立加密口令（至少 6 位）。口令不上传服务器，丢失将无法解密密文。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = e2eeDraft,
+                        onValueChange = { e2eeDraft = it },
+                        label = { Text("独立加密口令") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = e2eeDraft.trim().length >= 6 && !e2eeBusy,
+                    onClick = {
+                        e2eeBusy = true
+                        scope.launch {
+                            val ok = Graph.prefs.setE2eePassphrase(e2eeDraft)
+                            e2eeBusy = false
+                            showE2eeDialog = false
+                            if (ok) {
+                                snackbarHostState.showSnackbar("端到端加密已开启，正在同步…")
+                                runCatching { Graph.engine.reencryptAndSync() }
+                            } else {
+                                errorMessage = "Keystore 封装加密密钥失败"
+                            }
+                        }
+                    },
+                ) { Text(if (e2eeBusy) "派生密钥中…" else "确定开启") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !e2eeBusy,
+                    onClick = { showE2eeDialog = false },
+                ) { Text("取消") }
             },
         )
     }
