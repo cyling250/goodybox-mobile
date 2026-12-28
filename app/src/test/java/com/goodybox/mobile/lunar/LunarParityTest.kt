@@ -26,10 +26,12 @@ class LunarParityTest {
     )
 
     private fun loadExpectations(): List<Row> {
-        val stream = javaClass.classLoader.getResourceAsStream("lunar_expectations.csv")
-        assertNotNull("classpath 上找不到 lunar_expectations.csv（应位于 app/src/test/resources）", stream)
+        // requireNotNull 消除 ClassLoader 可空警告（工单 M3），失败信息沿用原 assertNotNull 文案
+        val stream = requireNotNull(
+            javaClass.classLoader?.getResourceAsStream("lunar_expectations.csv"),
+        ) { "classpath 上找不到 lunar_expectations.csv（应位于 app/src/test/resources）" }
         val rows = mutableListOf<Row>()
-        InputStreamReader(stream!!, Charsets.UTF_8).useLines { lines ->
+        InputStreamReader(stream, Charsets.UTF_8).useLines { lines ->
             lines.forEachIndexed { idx, raw ->
                 val lineNo = idx + 1
                 if (idx == 0) {

@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.goodybox.mobile.sync.SyncForegroundService
 import com.goodybox.mobile.sync.SyncWorker
 import com.goodybox.mobile.ui.calendar.CalendarScreen
 import com.goodybox.mobile.ui.day.AddTodoScreen
@@ -96,7 +97,7 @@ fun AppRoot(openDate: String?) {
             Graph.engine.startWaitLoop()
             Graph.engine.requestSyncNow()
             // T-147 用户决议：后台 30 秒内跨端可见——前台服务持住进程不被冻结/清理
-            com.goodybox.mobile.sync.SyncForegroundService.start(context)
+            SyncForegroundService.start(context)
         }
     }
 
@@ -121,7 +122,7 @@ fun AppRoot(openDate: String?) {
                 popUpTo(0) { inclusive = true }
             }
             // 登出/失效：停常驻同步服务（引擎协程由 stopAll 收口）
-            com.goodybox.mobile.sync.SyncForegroundService.stop(context)
+            SyncForegroundService.stop(context)
         }
     }
 
@@ -182,6 +183,7 @@ fun AppRoot(openDate: String?) {
                 CalendarScreen(
                     onOpenDay = { date -> nav.navigate("day/$date") },
                     onOpenSettings = { nav.navigate("settings") },
+                    onAddTodo = { date -> nav.navigate("add/$date") }, // 工单 M3：FAB 直达新增
                 )
             }
             composable("day/{date}") { entry ->
@@ -198,7 +200,11 @@ fun AppRoot(openDate: String?) {
                 )
             }
             composable("settings") {
-                SettingsScreen(onBack = { nav.popBackStack() })
+                // 设置页成功反馈复用本层的 SnackbarHost 通道（工单 M4）
+                SettingsScreen(
+                    onBack = { nav.popBackStack() },
+                    snackbarHostState = snackbarHostState,
+                )
             }
         }
     }

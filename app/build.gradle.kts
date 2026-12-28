@@ -36,8 +36,8 @@ android {
     }
     testOptions {
         unitTests {
-            // SyncEngine 对账路径打 android.util.Log，纯 JVM 单测无 Robolectric：
-            // 框架桩默认抛「not mocked」，这里改为返回默认值（假件风格单测的前置条件）
+            // 存量单测（SyncEngineTest 等）在 JVM 上跑会碰到 android.util.Log 未 mock；
+            // 默认值模式让 Log/文本工具类静默返回 0/false/null，不再全红（工单 M2）
             isReturnDefaultValues = true
         }
     }

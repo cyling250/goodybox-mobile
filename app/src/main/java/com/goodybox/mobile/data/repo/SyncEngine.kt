@@ -52,9 +52,9 @@ data class SyncState(
  * 把本端产出戳校正进服务端时钟域。根治方案是协议 v2 服务端盖章，此处为短期校正。
  */
 class SyncEngine(
-    taskDao: TaskDao,
-    mirrorDao: MirrorDao,
-    pendingDao: PendingDao,
+    private val taskDao: TaskDao,
+    private val mirrorDao: MirrorDao,
+    private val pendingDao: PendingDao,
     private val prefs: SyncPrefs,
     private val apiProvider: () -> ApiService,
     /** RoomDatabase：单条目写事务用；纯 JVM 单测不传（null = 事务壳退化为直接执行） */
@@ -72,10 +72,6 @@ class SyncEngine(
         private const val BACKOFF_CAP_MS = 300_000L
     }
 
-    private val taskDao = taskDao
-    private val mirrorDao = mirrorDao
-    private val pendingDao = pendingDao
-
     /**
      * 服务端时钟偏移（毫秒）= 最近一次观测的 serverTime − 本机时钟。
      * 每次成功解析 pull/push 响应且含 serverTime 时刷新；字段缺失（旧服务端）保持旧值，
@@ -89,6 +85,11 @@ class SyncEngine(
 
     private val _state = MutableStateFlow(SyncState())
     val state: StateFlow<SyncState> = _state.asStateFlow()
+
+    /** 工单 M1：外部收口写入（Graph 网络回退 / UI 兜底），复用 lastError 呈现通道 */
+    fun reportError(message: String) {
+        _state.update { it.copy(lastError = message) }
+    }
 
     /** 登录失效信号（协议 §1：收到 401 即终止同步会话），UI 层导回登录页 */
     val loginExpired = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -233,6 +234,15 @@ class SyncEngine(
                 _state.update { it.copy(lastError = e.message ?: "服务器错误", pendingCount = pendingDao.all().size) }
             } catch (e: IOException) {
                 _state.update { it.copy(lastError = e.message ?: "网络错误", pendingCount = pendingDao.all().size) }
+            } catch (e: CancellationException) {
+                throw e // 协程取消照常上抛，不被下面的兜底吞掉
+            } catch (e: Exception) {
+                // 工单 M1：未预期 RuntimeException（DAO/解码竞态等）不外泄击穿调用方
+                // （MainActivity 的 LaunchedEffect 等），收进 lastError 呈现
+                android.util.Log.e(TAG, "对账未预期异常", e)
+                _state.update {
+                    it.copy(lastError = "同步异常：${e.message ?: e.javaClass.simpleName}", pendingCount = pendingDao.all().size)
+                }
             } finally {
                 _state.update { it.copy(syncing = false) }
             }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 工单 M4 暗色冷启动不闪白：values/styles.xml 固定 Light 主题，系统暗色下
+         冷启动首帧窗口底是白的，与 Compose 暗色界面相撞即闪一下。本变体同名同构，
+         parent 换框架暗色 NoActionBar（API 21+，minSdk 26 可用），窗口底随系统走。
+         应用内配色仍由 GoodyBoxTheme（响应系统暗色）负责，两处方向天然一致 -->
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar" />
+</resources>

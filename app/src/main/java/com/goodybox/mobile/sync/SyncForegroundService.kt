@@ -40,14 +40,13 @@ class SyncForegroundService : Service() {
 
     private fun startForegroundCompat() {
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "后台同步", NotificationManager.IMPORTANCE_MIN).apply {
-                    setShowBadge(false)
-                    setDescription("保持待办跨端实时同步")
-                },
-            )
-        }
+        // minSdk 26：NotificationChannel 恒可用，无需版本判别
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "后台同步", NotificationManager.IMPORTANCE_MIN).apply {
+                setShowBadge(false)
+                setDescription("保持待办跨端实时同步")
+            },
+        )
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("GoodyBox 同步")

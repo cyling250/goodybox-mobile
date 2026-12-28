@@ -1,6 +1,7 @@
 package com.goodybox.mobile.ui.calendar
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +54,7 @@ import com.goodybox.mobile.Graph
 import com.goodybox.mobile.data.db.DateCount
 import com.goodybox.mobile.data.repo.SyncState
 import com.goodybox.mobile.lunar.Lunar
+import com.goodybox.mobile.ui.rememberNow
 import com.goodybox.mobile.ui.theme.GoodyMotion
 import com.goodybox.mobile.ui.theme.LocalGoodyTokens
 import kotlinx.coroutines.launch
@@ -69,6 +71,7 @@ import java.time.format.DateTimeFormatter
 fun CalendarScreen(
     onOpenDay: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onAddTodo: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var year by rememberSaveable { mutableIntStateOf(LocalDate.now().year) }
@@ -79,7 +82,8 @@ fun CalendarScreen(
         .observeCounts(current.atDay(1).toString(), current.atEndOfMonth().toString())
         .collectAsState(initial = emptyList())
     val countsByDate = remember(counts) { counts.associateBy { it.date } }
-    val today = LocalDate.now()
+    // 「今日」取每分钟一跳的响应式时刻（工单 M3）：跨午夜后今日高亮自动翻面
+    val today = rememberNow().toLocalDate()
     val goody = LocalGoodyTokens.current
 
     Scaffold(
@@ -87,7 +91,9 @@ fun CalendarScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("${year}年${month}月")
+                        // 工单 M4：顶栏定名 GoodyBox——月份与翻页行重复显示，去冗余
+                        // 只留翻页行一处；同步状态副行保留
+                        Text("GoodyBox")
                         Text(
                             syncSubtitle(syncState),
                             style = MaterialTheme.typography.labelSmall,
@@ -104,8 +110,9 @@ fun CalendarScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onOpenDay(today.toString()) }) {
-                Icon(Icons.Filled.Add, contentDescription = "今日待办")
+            // 工单 M3：FAB 直达新增页（少一步高频操作），不再绕道日详情
+            FloatingActionButton(onClick = { onAddTodo(today.toString()) }) {
+                Icon(Icons.Filled.Add, contentDescription = "新增今日待办")
             }
         },
     ) { padding ->
@@ -152,6 +159,11 @@ fun CalendarScreen(
                 // 加速出），单主角不添乱；系统移除动画时 AnimatedContent 直达终态
                 AnimatedContent(
                     targetState = current,
+                    // 工单 M4：5 行月/6 行月切换时容器高度平滑过渡（Motion 快速档），
+                    // 翻月不再因整月少一行/多一行而整体跳变
+                    modifier = Modifier.animateContentSize(
+                        tween(GoodyMotion.FAST, easing = GoodyMotion.Decel),
+                    ),
                     transitionSpec = {
                         val dir = if (targetState > initialState) 1 else -1
                         (slideInHorizontally(tween(GoodyMotion.BASE, easing = GoodyMotion.Decel)) {

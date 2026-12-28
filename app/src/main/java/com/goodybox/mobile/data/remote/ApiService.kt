@@ -8,7 +8,8 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-/** 端点清单与语义 = 协议 v1.3 §2/§4（9 端点，推送注册端点已在 v1.3 移除） */
+/** 端点清单与语义 = 协议 v1.3 §2/§4（9 端点，推送注册端点已在 v1.3 移除）；
+ *  changePassword/devices/revokeDevice/health 四端点：协议 v1.3 对齐预留，客户端一期未调用 */
 interface ApiService {
     @POST("api/v1/auth/register")
     suspend fun register(@Body body: AuthRequest): Response<AuthResponse>
