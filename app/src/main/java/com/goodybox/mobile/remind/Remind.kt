@@ -41,6 +41,24 @@ object ReminderScheduler {
     private const val SP_NAME = "reminder_scheduled"
     private const val SP_KEY = "uuid_set"
 
+    /** PendingIntent requestCode / 通知 id 的持久化分配表（元素形如 "uuid|code"）。
+     *  requestCode 与 notifyId 都是 Int（32 位），用 uuid.hashCode() 直取会碰撞：
+     *  两条待办撞同一 code 时，后者的 PendingIntent 覆盖前者 → 一条提醒静默丢失。
+     *  故改为「分配 + 持久化」：同一 uuid 恒定取同一 code，不同 uuid 探测避让，
+     *  结果落 SP 供重排时精确 cancel。 */
+    private const val SP_KEY_CODES = "uuid_codes"
+
+    /** 分配表算法版本。1/缺省 = 旧 hashCode 直取；2 = 持久化分配表。
+     *  升级到 2 时须先用旧算法把旧闹钟全部 cancel，否则旧 code 的闹钟取消不掉、
+     *  到点诈尸误响。 */
+    private const val SP_KEY_VER = "code_algo_version"
+    private const val ALGO_VERSION = 2
+
+    /** 与 ReminderNotifications.MISSED_NOTIFY_ID（错过汇总固定 id）保留的间隔：
+     *  分配表跳过 [730_000, 730_100) ，避免单条通知与汇总通知互撞。 */
+    private const val RESERVED_NOTIFY_BASE = 730_000
+    private const val RESERVED_NOTIFY_SPAN = 100
+
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
@@ -87,13 +105,30 @@ object ReminderScheduler {
         val sp = scheduledPrefs(context)
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val previous = sp.getStringSet(SP_KEY, emptySet()).orEmpty().toSet()
-        for (uuid in previous) am.cancel(pendingIntent(context, uuid))
+        val oldCodes = loadCodeMap(sp)
+
+        // 撤销已登记的旧闹钟。两条路径：
+        // - 首次升级到分配表（ver<2）：SP 里只有 uuid、没有 code，必须用旧算法
+        //   uuid.hashCode() 复原旧 requestCode 才取消得掉（否则旧闹钟到点诈尸）；
+        // - 已是新算法：用持久化的 code 精确取消。
+        val migrating = sp.getInt(SP_KEY_VER, 1) < ALGO_VERSION
+        for (uuid in previous) {
+            val oldCode = if (migrating) legacyCode(uuid) else oldCodes[uuid] ?: legacyCode(uuid)
+            am.cancel(pendingIntent(context, uuid, oldCode))
+        }
+        if (migrating) {
+            // 旧算法的通知一并清掉（notifyId 同样是旧 hashCode 域）
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            for (uuid in previous) runCatching { nm?.cancel(legacyCode(uuid)) }
+        }
 
         val prefs = Graph.prefs
         val tasks = Graph.db.taskDao().all()
         val defaultRemind = prefs.defaultRemindMinutes()
         val now = LocalDateTime.now()
         val scheduled = mutableSetOf<String>()
+        val newCodes = mutableMapOf<String, Int>()
+        val usedCodes = mutableSetOf<Int>()
         val missed = mutableListOf<TaskEntity>()
         for (t in tasks) {
             if (t.done) continue
@@ -106,8 +141,10 @@ object ReminderScheduler {
                 if (!t.notified && isWithinOverdueGrace(trigger, now)) missed.add(t)
                 continue // 已错过的时点不补排
             }
+            val code = allocateCode(t.uuid, oldCodes, usedCodes)
+            newCodes[t.uuid] = code
             val at = trigger.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val pi = pendingIntent(context, t.uuid)
+            val pi = pendingIntent(context, t.uuid, code)
             if (canExact(context)) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             } else {
@@ -116,7 +153,11 @@ object ReminderScheduler {
             }
             scheduled.add(t.uuid)
         }
-        sp.edit().putStringSet(SP_KEY, scheduled).apply()
+        sp.edit()
+            .putStringSet(SP_KEY, scheduled)
+            .putStringSet(SP_KEY_CODES, newCodes.map { "${it.key}|${it.value}" }.toSet())
+            .putInt(SP_KEY_VER, ALGO_VERSION)
+            .apply()
 
         // 工单 M3：错过条目聚合补发一条汇总通知，发出成功才落 notified——
         // 发送失败（通知总开关关/异常）留待下次重算重试，防静默丢失
@@ -124,6 +165,54 @@ object ReminderScheduler {
             for (t in missed) Graph.db.taskDao().markNotified(t.uuid)
         }
     }
+
+    /** 旧算法（ver 1 及以前）：requestCode / notifyId 直接取 uuid.hashCode()。
+     *  仅用于升级迁移时取消旧闹钟/旧通知，新排程一律走分配表。 */
+    private fun legacyCode(uuid: String): Int = uuid.hashCode()
+
+    /** 读持久化分配表（"uuid|code" 集合 → Map） */
+    private fun loadCodeMap(sp: SharedPreferences): MutableMap<String, Int> {
+        val out = mutableMapOf<String, Int>()
+        for (entry in sp.getStringSet(SP_KEY_CODES, emptySet()).orEmpty()) {
+            val i = entry.lastIndexOf('|')
+            if (i <= 0) continue
+            val code = entry.substring(i + 1).toIntOrNull() ?: continue
+            out[entry.substring(0, i)] = code
+        }
+        return out
+    }
+
+    /**
+     * 为 uuid 取一个不与本批其它条目碰撞的 code（requestCode 与 notifyId 共用）。
+     * 已有分配优先复用（保证同一 uuid 跨重排恒定，否则旧闹钟取消不掉）；
+     * 碰撞时从基值线性探测，跳过占用值与汇总通知保留段。
+     * 纯函数便于单测：不读写 SP。
+     */
+    internal fun allocateCode(
+        uuid: String,
+        assigned: Map<String, Int>,
+        used: MutableSet<Int>,
+    ): Int {
+        assigned[uuid]?.let {
+            // 复用已有分配，但同样要过占用与保留段两道检查（历史值可能来自旧算法
+            // 或落在汇总通知保留段，此时必须重分配）
+            if (it !in used && !isReservedNotifyId(it)) {
+                used.add(it)
+                return it
+            }
+        }
+        // 基值：旧算法值折叠到非负并避开 0 与保留段（探测起点稳定，便于复现）
+        var candidate = (uuid.hashCode().toLong() and 0x7FFFFFFFL).toInt()
+        if (candidate == 0) candidate = 1
+        while (candidate in used || isReservedNotifyId(candidate)) {
+            candidate = if (candidate == Int.MAX_VALUE) 1 else candidate + 1
+        }
+        used.add(candidate)
+        return candidate
+    }
+
+    private fun isReservedNotifyId(code: Int): Boolean =
+        code >= RESERVED_NOTIFY_BASE && code < RESERVED_NOTIFY_BASE + RESERVED_NOTIFY_SPAN
 
     /** null = 该条目不应设提醒（全天/不提醒/时间非法）。internal 仅为单测可见（工单 M2），函数体零改动 */
     internal fun triggerOf(t: TaskEntity, defaultRemind: Int): LocalDateTime? {
@@ -147,15 +236,21 @@ object ReminderScheduler {
     private fun scheduledPrefs(context: Context): SharedPreferences =
         context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
 
-    private fun pendingIntent(context: Context, uuid: String): PendingIntent =
+    /** requestCode 由分配表给出（不再取 uuid.hashCode()，见 SP_KEY_CODES 注释） */
+    private fun pendingIntent(context: Context, uuid: String, code: Int): PendingIntent =
         PendingIntent.getBroadcast(
             context,
-            uuid.hashCode(),
+            code,
             Intent(context, AlarmReceiver::class.java)
                 .putExtra(EXTRA_UUID, uuid)
                 .setFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+
+    /** 单条提醒的通知 id：读分配表，缺省（如刚升级尚未重算）退回旧算法值，
+     *  保证同一 uuid 的 notifyId 稳定、且与错过汇总的固定 id 不撞。 */
+    fun notifyIdOf(context: Context, uuid: String): Int =
+        loadCodeMap(scheduledPrefs(context))[uuid] ?: legacyCode(uuid)
 }
 
 /** 到点广播：存在、未完成、未弹过才弹；弹后立即落 notified 本地标记 */
@@ -234,8 +329,9 @@ object ReminderNotifications {
         val open = Intent(context, MainActivity::class.java)
             .putExtra(MainActivity.EXTRA_OPEN_DATE, task.date)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val code = ReminderScheduler.notifyIdOf(context, task.uuid)
         val contentPi = PendingIntent.getActivity(
-            context, task.uuid.hashCode(), open,
+            context, code, open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_ID)
@@ -248,7 +344,7 @@ object ReminderNotifications {
             .setAutoCancel(true)
             .setContentIntent(contentPi)
             .build()
-        runCatching { nm.notify(task.uuid.hashCode(), notification) }
+        runCatching { nm.notify(code, notification) }
     }
 
     /**
