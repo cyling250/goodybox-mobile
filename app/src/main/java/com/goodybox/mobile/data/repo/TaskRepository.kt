@@ -7,7 +7,6 @@ import com.goodybox.mobile.data.db.TaskEntity
 import com.goodybox.mobile.remind.ReminderScheduler
 import com.goodybox.mobile.widget.WidgetsUpdater
 import kotlinx.coroutines.flow.Flow
-import java.security.SecureRandom
 
 /** 任务读写门面：落库 → 重排提醒 → 触发同步（3s 防抖），单一出口保证三件事不漏 */
 class TaskRepository(
@@ -29,7 +28,7 @@ class TaskRepository(
         remindMinutes: Int,
     ) {
         val entity = TaskEntity(
-            uuid = uuid ?: newUuid(),
+            uuid = uuid ?: TaskIds.newUuid(),
             date = date,
             title = title,
             desc = desc,
@@ -70,17 +69,7 @@ class TaskRepository(
         engine.requestSync()
     }
 
-    /** 与桌面同口径：8 位 hex 条目 id（协议 §3 uuid 命名空间） */
-    private fun newUuid(): String {
-        val bytes = ByteArray(4)
-        SECURE_RANDOM.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
     private companion object {
         const val TAG = "goodybox-repo"
-
-        /** SecureRandom 单例（线程安全复用），避免每次生成 id 都新建 */
-        val SECURE_RANDOM = SecureRandom()
     }
 }

@@ -25,7 +25,8 @@ class WidgetActionActivity : Activity() {
         finish()
         // Glance actionStartActivity 主路传参：intent.getStringExtra(key.name)。
         // 历史兜底已删：「36 字符 + 4 连字符」的 UUID 启发式永不命中——本 App 条目
-        // id 是 8 位 hex（协议 §3），不是标准 UUID
+        // id 是 8/16 位 hex（协议 §3；本轮起新条目 16 位，旧 8 位共存），不是标准 UUID。
+        // 这里只按字符串透传，不解析、不校验长度，故新旧两种长度都吃得住
         val uuid = intent?.getStringExtra(KEY_UUID.name)
         if (uuid.isNullOrBlank()) return
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {

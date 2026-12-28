@@ -33,6 +33,7 @@ import androidx.glance.unit.ColorProvider
 import com.goodybox.mobile.Graph
 import com.goodybox.mobile.MainActivity
 import com.goodybox.mobile.data.db.TaskEntity
+import com.goodybox.mobile.data.repo.TaskIds
 import com.goodybox.mobile.ui.theme.GoodyTokens
 import com.goodybox.mobile.ui.theme.LocalGoodyTokens
 import java.time.LocalDate
@@ -114,7 +115,9 @@ class TodoListWidget : GlanceAppWidget() {
                 }
             } else {
                 LazyColumn(modifier = GlanceModifier.fillMaxSize().padding(top = 2.dp)) {
-                    items(tasks, itemId = { it.uuid.hashCode().toLong() }) { t ->
+                    // itemId 走 TaskIds 的 64 位无符号映射：原 hashCode() 只有 32 位，
+                    // 且可能落在 NO_ID(-1) 上导致条目复用错行（见 TaskIds.widgetItemId）
+                    items(tasks, itemId = { TaskIds.widgetItemId(it.uuid) }) { t ->
                         TaskRow(t, showDone)
                     }
                 }
