@@ -24,3 +24,6 @@ captures/
 
 # Kotlin 会话产物（T-143 遗留补漏）
 .kotlin/
+
+# 发布产物（APK 及 apksigner 副产物不入库，随 Release 分发）
+dist/
