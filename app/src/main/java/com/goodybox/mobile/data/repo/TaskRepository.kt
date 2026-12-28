@@ -46,8 +46,10 @@ class TaskRepository(
     suspend fun toggleDone(uuid: String) {
         val t = db.taskDao().byUuid(uuid) ?: return
         val next = if (t.done) {
-            // 重新打开 → 重置已提醒标记，让提醒重新武装
-            t.copy(done = false, notified = false)
+            // 对齐桌面：取消完成不重置 notified（防过期补弹，桌面 CalendarTodoPanel.cpp
+            // toggleDone 同款注释）。边角：提醒时刻已过的条目取消完成后不会再提醒
+            // （notified 保持 true，补弹/闹钟均被挡）——与桌面行为一致，不另设口径。
+            t.copy(done = false)
         } else {
             t.copy(done = true)
         }

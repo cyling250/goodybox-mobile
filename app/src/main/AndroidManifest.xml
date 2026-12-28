@@ -73,13 +73,17 @@
                 android:value="待办云同步长轮询：跨端 30 秒内可见，单用户自建服务端" />
         </service>
 
-        <!-- 开机/时间变化后重排全部未来提醒（受保护系统广播，非导出亦可送达） -->
+        <!-- 开机/时间变化后重排全部未来提醒（受保护系统广播，非导出亦可送达）。
+             改时间同时挂 TIME_SET（API 21+ 系统改时间的主路径）与 TIME_CHANGED
+             （旧字符串，部分老版本/ROM 仍按它广播）：收不到不碍事，收得到就重排。
+             白名单判定与 BootReceiver.RELEVANT_ACTIONS 一一对应（见 Remind.kt）。 -->
         <receiver
             android:name=".remind.BootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIME_CHANGED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
