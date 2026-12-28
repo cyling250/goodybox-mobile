@@ -1,5 +1,7 @@
 package com.goodybox.mobile.data.repo
 
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import com.goodybox.mobile.data.db.MirrorDao
 import com.goodybox.mobile.data.db.MirrorEntity
 import com.goodybox.mobile.data.db.PendingDao
@@ -42,6 +44,12 @@ data class SyncState(
  * 同步引擎——协议唯一真源 `server/docs/protocol.md` v1.3 §5 的移动端实现（与桌面同语义）：
  * 镜像基线 + 账号级单调游标 + 条目级 LWW；本地变更两段式（有基线判归属记 pending，
  * 无基线不判时间戳、等拉取后定性）；对账次序 = 检测 → 分页拉取 → 定性 → 推送。
+ *
+ * 写路径原子性（P0-1）：applyRemote 单条目的全部读写、pushPending 的 applied:true 落库段
+ * 均包在 Room 事务里（inDbTransaction），进程中途被杀/协程取消时整体回滚，不留半更新态。
+ * 时钟域（P0-3）：协议 §3 自述「服务端时钟为权威」，但 v1.3 的 updated_at 实际由各客户端
+ * 盖章；借 pull/push 响应顶层的 serverTime（v1.3 加法式扩展，旧服务端无此字段）观测偏移，
+ * 把本端产出戳校正进服务端时钟域。根治方案是协议 v2 服务端盖章，此处为短期校正。
  */
 class SyncEngine(
     taskDao: TaskDao,
@@ -49,6 +57,8 @@ class SyncEngine(
     pendingDao: PendingDao,
     private val prefs: SyncPrefs,
     private val apiProvider: () -> ApiService,
+    /** RoomDatabase：单条目写事务用；纯 JVM 单测不传（null = 事务壳退化为直接执行） */
+    private val db: RoomDatabase? = null,
     /** 对账成功后的钩子（生产装配 = 重排提醒闹钟；测试 = 空实现） */
     private val onSyncApplied: suspend () -> Unit = {},
 ) {
@@ -65,6 +75,14 @@ class SyncEngine(
     private val taskDao = taskDao
     private val mirrorDao = mirrorDao
     private val pendingDao = pendingDao
+
+    /**
+     * 服务端时钟偏移（毫秒）= 最近一次观测的 serverTime − 本机时钟。
+     * 每次成功解析 pull/push 响应且含 serverTime 时刷新；字段缺失（旧服务端）保持旧值，
+     * 未观测过时为 0 = 行为与未校正完全一致。
+     */
+    @Volatile
+    private var serverClockOffsetMs = 0L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -90,6 +108,26 @@ class SyncEngine(
                 }
             }
         }
+    }
+
+    /** pull/push 响应顶层 serverTime（v1.3 加法式扩展）→ 刷新时钟偏移；字段缺失保持旧值 */
+    private fun observeServerClock(serverTime: Long?) {
+        if (serverTime != null) {
+            serverClockOffsetMs = serverTime - System.currentTimeMillis()
+        }
+    }
+
+    /** 本地域时刻 → 服务端时钟域（观测偏移校正；未学习过时偏移为 0，原样返回） */
+    private fun toServerTime(localNow: Long): Long = localNow + serverClockOffsetMs
+
+    /**
+     * 事务壳：生产 = androidx.room.withTransaction，块内全部读写同事务，
+     * 进程被杀/协程取消时整体回滚；纯 JVM 单测（db = null）退化为直接执行。
+     * 网络调用一律留在事务外（pull/push），不持数据库锁等网络。
+     */
+    private suspend fun <T> inDbTransaction(block: suspend () -> T): T {
+        val db = this.db ?: return block()
+        return db.withTransaction { block() }
     }
 
     /** 本地变更后调用（3s 防抖对账） */
@@ -131,6 +169,8 @@ class SyncEngine(
             mirrorDao.deleteAll()
             pendingDao.deleteAll()
         }
+        // 偏移按服务器观测，换账号/换服务器后不得沿用旧值
+        serverClockOffsetMs = 0L
         prefs.setSyncCursor(0)
         prefs.setLastSyncAt(0)
         _state.value = SyncState()
@@ -203,6 +243,11 @@ class SyncEngine(
      * §5.2 本地变更检测（两段式）：
      * 有基线且内容不一致（忽略 notified 本地态）→ EDIT；基线存活而本地消失 → DELETE。
      * detectedAt 只在首次检出时落一次（≈ 编辑时刻，LWW 依据）；无基线条目此处不动。
+     *
+     * 时钟域（P0-3）：detectedAt 落「检出时刻 + serverClockOffsetMs」= 服务端时钟域，
+     * 与对端盖章的 item.updatedAt 同域可比——±分钟级设备时钟偏差不再让后编辑方稳定落败。
+     * 升级前旧数据仍是本地域戳，不做迁移：按原值直接比较，行为不劣于现状。
+     * 参数 now 为检出时刻（本地域），换算在本函数内完成。
      */
     private suspend fun detectPending(now: Long) {
         val tasks = taskDao.all().associateBy { it.uuid }
@@ -212,11 +257,21 @@ class SyncEngine(
         for ((uuid, t) in tasks) {
             val m = mirror[uuid] ?: continue
             if (existing[uuid] != null) continue
-            if (!contentEquals(t, m)) fresh += PendingEntity(uuid, KIND_EDIT, now)
+            if (!contentEquals(t, m)) fresh += PendingEntity(uuid, KIND_EDIT, toServerTime(now))
         }
         for ((uuid, m) in mirror) {
+            // P0-2 崩溃恢复（堵「僵尸复活」窗口）：mirror 已是墓碑而 task 行仍在、
+            // 且无 pending 声明——只能是上一次进程在落库中途被杀留下的半完成态
+            // （远端删除尚未在本地落完，旧逻辑两个分支都覆盖不到，条目永久滞留）。
+            // 恢复口径与服务端删除一致：删本地 task 行、mirror 墓碑保持不变、不产生推送。
+            // 有 pending 的条目不走此分支，交给 pull/push 的正常 LWW 解析，
+            // 防止吞掉用户尚未推送的本地编辑。
+            if (m.deleted && tasks.containsKey(uuid) && existing[uuid] == null) {
+                taskDao.delete(uuid)
+                continue
+            }
             if (!m.deleted && !tasks.containsKey(uuid) && existing[uuid] == null) {
-                fresh += PendingEntity(uuid, KIND_DELETE, now)
+                fresh += PendingEntity(uuid, KIND_DELETE, toServerTime(now))
             }
         }
         fresh.forEach { pendingDao.upsert(it) }
@@ -227,6 +282,8 @@ class SyncEngine(
         var cursor = prefs.syncCursor()
         while (true) {
             val resp = Network.call { apiProvider().pull(cursor) }
+            // 顶层 serverTime（v1.3 加法式扩展）→ 刷新时钟偏移；缺失保持旧值
+            observeServerClock(resp.serverTime)
             if (resp.changes.isEmpty()) break
             for (item in resp.changes) applyRemote(item)
             cursor = resp.cursor
@@ -234,25 +291,28 @@ class SyncEngine(
         }
     }
 
-    /** §5.3 合并语义的远端应用分支 */
+    /** §5.3 合并语义的远端应用分支。P0-1：单条目「读-判-写」全程同事务，中途被杀整体回滚 */
     private suspend fun applyRemote(item: SyncItem) {
-        val base = mirrorDao.byUuid(item.uuid)
-        if (base != null) {
-            // 远端条目 updated_at 大于镜像才考虑应用（LWW）
-            if (item.updatedAt <= base.updatedAt) return
-            val pending = pendingDao.byUuid(item.uuid)
-            // 本地编辑晚于远端编辑 → 跳过应用，本地版本随后推送胜出
-            if (pending != null && pending.detectedAt > item.updatedAt) return
+        inDbTransaction {
+            val base = mirrorDao.byUuid(item.uuid)
+            if (base != null) {
+                // 远端条目 updated_at 大于镜像才考虑应用（LWW）
+                if (item.updatedAt <= base.updatedAt) return@inDbTransaction
+                val pending = pendingDao.byUuid(item.uuid)
+                // 本地编辑晚于远端编辑 → 跳过应用，本地版本随后推送胜出
+                // （detectedAt 与 item.updatedAt 已同为服务端时钟域，见 detectPending 注释）
+                if (pending != null && pending.detectedAt > item.updatedAt) return@inDbTransaction
+            }
+            if (item.deleted) {
+                taskDao.delete(item.uuid)
+            } else {
+                val current = taskDao.byUuid(item.uuid)
+                taskDao.upsert(item.toTask(notified = current?.notified ?: false, rev = item.rev))
+            }
+            mirrorDao.upsert(item.toMirror())
+            // 服务端版本已落镜像，相关 pending 一并作废（含墓碑覆盖删除 pending 的情形）
+            pendingDao.delete(item.uuid)
         }
-        if (item.deleted) {
-            taskDao.delete(item.uuid)
-        } else {
-            val current = taskDao.byUuid(item.uuid)
-            taskDao.upsert(item.toTask(notified = current?.notified ?: false, rev = item.rev))
-        }
-        mirrorDao.upsert(item.toMirror())
-        // 服务端版本已落镜像，相关 pending 一并作废（含墓碑覆盖删除 pending 的情形）
-        pendingDao.delete(item.uuid)
     }
 
     /** §5.3.b 后半：拉取完成后仍无基线、无 pending 的本地条目 → 服务端确无 → 本地真新条目 */
@@ -262,16 +322,18 @@ class SyncEngine(
         val pend = pendingDao.all().associateBy { it.uuid }
         for (t in taskDao.all()) {
             if (!mirror.containsKey(t.uuid) && !pend.containsKey(t.uuid)) {
-                pendingDao.upsert(PendingEntity(t.uuid, KIND_EDIT, now))
+                // detectedAt 同 detectPending：落服务端时钟域
+                pendingDao.upsert(PendingEntity(t.uuid, KIND_EDIT, toServerTime(now)))
             }
         }
     }
 
-    /** §4.2 幂等批量推送：applied:true 落镜像清 pending；applied:false 保持，下轮对账解决 */
+    /** §4.2 幂等批量推送：applied:true 落镜像清 pending（同事务）；applied:false 保持，下轮对账解决 */
     private suspend fun pushPending() {
         while (true) {
             val pend = pendingDao.all()
             if (pend.isEmpty()) return
+            // 本地域时刻；盖章统一经 toServerTime 换算进服务端时钟域（P0-3）
             val now = System.currentTimeMillis()
 
             data class Work(val pending: PendingEntity, val item: SyncItem)
@@ -290,7 +352,7 @@ class SyncEngine(
                         SyncItem(
                             uuid = p.uuid, date = m.date, title = m.title, desc = m.desc,
                             text = m.text, done = m.done, time = m.time,
-                            remindMinutes = m.remindMinutes, deleted = true, updatedAt = now,
+                            remindMinutes = m.remindMinutes, deleted = true, updatedAt = toServerTime(now),
                         ),
                     )
                 } else {
@@ -301,7 +363,7 @@ class SyncEngine(
                             SyncItem(
                                 uuid = t.uuid, date = t.date, title = t.title, desc = t.desc,
                                 text = t.text, done = t.done, time = t.time,
-                                remindMinutes = t.remindMinutes, deleted = false, updatedAt = now,
+                                remindMinutes = t.remindMinutes, deleted = false, updatedAt = toServerTime(now),
                             ),
                         )
                     } else if (mirrorDao.byUuid(p.uuid) == null) {
@@ -315,7 +377,7 @@ class SyncEngine(
                             SyncItem(
                                 uuid = p.uuid, date = m.date, title = m.title, desc = m.desc,
                                 text = m.text, done = m.done, time = m.time,
-                                remindMinutes = m.remindMinutes, deleted = true, updatedAt = now,
+                                remindMinutes = m.remindMinutes, deleted = true, updatedAt = toServerTime(now),
                             ),
                         )
                     }
@@ -325,14 +387,19 @@ class SyncEngine(
             if (work.isEmpty()) continue
 
             val resp = Network.call { apiProvider().push(PushRequest(work.map { it.item })) }
+            observeServerClock(resp.serverTime)
             var appliedCount = 0
             work.forEachIndexed { idx, w ->
                 val applied = resp.applied.getOrNull(idx) ?: false
                 if (applied) {
                     appliedCount++
-                    mirrorDao.upsert(w.item.toMirror())
-                    if (w.item.deleted) taskDao.delete(w.item.uuid)
-                    pendingDao.delete(w.pending.uuid)
+                    // P0-1：applied:true 的落库三笔（镜像 / 任务行 / 清 pending）同事务原子，
+                    // 中途被杀不留「镜像已落而 pending 未清」之类的半更新态
+                    inDbTransaction {
+                        mirrorDao.upsert(w.item.toMirror())
+                        if (w.item.deleted) taskDao.delete(w.item.uuid)
+                        pendingDao.delete(w.pending.uuid)
+                    }
                 }
             }
             if (appliedCount == 0) {

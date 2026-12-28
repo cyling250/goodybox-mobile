@@ -38,5 +38,5 @@ data class MirrorEntity(
 data class PendingEntity(
     @PrimaryKey val uuid: String,
     val kind: String, // KIND_EDIT | KIND_DELETE
-    val detectedAt: Long, // 首次检出时刻 ≈ 编辑时刻，作为 LWW 比较依据（协议 §5.2）
+    val detectedAt: Long, // 首次检出时刻 ≈ 编辑时刻，LWW 依据（协议 §5.2）；服务端时钟域（SyncEngine 观测偏移校正；升级前旧数据为本地域，不迁移）
 )

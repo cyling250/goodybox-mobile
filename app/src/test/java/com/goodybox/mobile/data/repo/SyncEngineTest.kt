@@ -36,6 +36,8 @@ import retrofit2.Response
 /**
  * 协议 v1.3 §5 合并语义的纯 JVM 单测：LWW、墓碑、无基线定性、applied:false 保持。
  * 假件全部内存实现，不出网络。
+ * 补充覆盖（P0）：mirror 墓碑 + task 行崩溃残留的恢复分支；
+ * pull/push 响应 serverTime 时钟域校正后的 LWW 判定与推送盖章。
  */
 class SyncEngineTest {
 
@@ -394,5 +396,99 @@ class SyncEngineTest {
         assertEquals("服务端版本", taskDao.byUuid("both1")!!.title)
         assertEquals("服务端版本", mirrorDao.byUuid("both1")!!.title)
         assertTrue(api.pushCalls.isEmpty())
+    }
+
+    // ---------- P0-2 崩溃恢复分支 ----------
+
+    @Test
+    fun `同uuid崩溃残留task行与镜像墓碑被恢复清理`() = runTest {
+        val taskDao = FakeTaskDao()
+        val mirrorDao = FakeMirrorDao()
+        val pendingDao = FakePendingDao()
+        // 崩溃残留组合：task 行仍在 + mirror.deleted=true + 无 pending；
+        // 内容与墓碑完全一致（旧版 detectPending 内容相等即跳过 → 僵尸条目永久滞留）
+        taskDao.upsert(localTask("zom1"))
+        mirrorDao.upsert(base("zom1", updatedAt = 1000, deleted = true))
+        val api = FakeApi()
+        val engine = SyncEngine(taskDao, mirrorDao, pendingDao, FakePrefs(), { api })
+        engine.reconcile()
+
+        // 恢复语义：本地 task 行删除（与服务端删除同口径），mirror 墓碑原样保留，不推送
+        assertNull(taskDao.byUuid("zom1"))
+        val m = mirrorDao.byUuid("zom1")!!
+        assertTrue(m.deleted)
+        assertEquals(1000, m.updatedAt)
+        assertTrue(api.pushCalls.isEmpty())
+        assertEquals(0, pendingDao.all().size)
+        assertEquals(0, engine.state.value.pendingCount)
+    }
+
+    @Test
+    fun `僵尸恢复分支不吞并待推送的本地编辑`() = runTest {
+        val taskDao = FakeTaskDao()
+        val mirrorDao = FakeMirrorDao()
+        val pendingDao = FakePendingDao()
+        // 同为「task 行 + 镜像墓碑」组合，但 pending EDIT 已声明本地有未推送编辑：
+        // 崩溃恢复分支必须让位，交给正常推送 / 服务端 LWW 定胜负
+        taskDao.upsert(localTask("zom2", title = "本地新编辑"))
+        mirrorDao.upsert(base("zom2", updatedAt = 1000, deleted = true))
+        pendingDao.upsert(PendingEntity("zom2", SyncEngine.KIND_EDIT, detectedAt = 5000))
+        val api = FakeApi()
+        api.pushHandler = { req -> PushResponse(req.items.map { true }, 9) }
+        val engine = SyncEngine(taskDao, mirrorDao, pendingDao, FakePrefs(), { api })
+        engine.reconcile()
+
+        assertEquals(1, api.pushCalls.size)
+        assertTrue(!api.pushCalls[0].items[0].deleted)
+        assertEquals("本地新编辑", taskDao.byUuid("zom2")!!.title)
+        assertTrue(!mirrorDao.byUuid("zom2")!!.deleted)
+        assertEquals(0, pendingDao.all().size)
+    }
+
+    // ---------- P0-3 serverTime 时钟域校正 ----------
+
+    @Test
+    fun `serverTime偏移学习后本地后编辑在服务端时钟域胜出`() = runTest {
+        val taskDao = FakeTaskDao()
+        val mirrorDao = FakeMirrorDao()
+        val pendingDao = FakePendingDao()
+        val api = FakeApi()
+        // 服务端时钟比本机快 10 分钟；远端编辑真实发生时刻比本地编辑早 30 秒，
+        // 但其服务端盖章换算到本机时钟域是「30 秒之后」——不校正时本端必败（P0 缺陷）。
+        // 数值均相对测试起点 t0，断言窗口按最小偏移（600s − 解析耗时）留 25s 余量。
+        val t0 = System.currentTimeMillis()
+        val serverNow = t0 + 600_000
+        val remoteUpdatedAt = t0 + 570_000 // 服务端域；真实时刻 ≈ t0 − 30s
+        var pullCalls = 0
+        api.pullHandler = { cursor, _ ->
+            pullCalls++
+            when {
+                pullCalls == 1 -> PullResponse(emptyList(), cursor, serverNow) // 空页：仅学习偏移
+                pullCalls == 2 -> PullResponse(
+                    listOf(item("lww1", title = "远端早一步", updatedAt = remoteUpdatedAt, rev = 1)),
+                    1,
+                    serverNow,
+                )
+                else -> PullResponse(emptyList(), 1, serverNow)
+            }
+        }
+        api.pushHandler = { req -> PushResponse(req.items.map { true }, 2, serverNow) }
+        val engine = SyncEngine(taskDao, mirrorDao, pendingDao, FakePrefs(), { api })
+
+        // 第一轮：无本地数据，仅从 pull 响应顶层 serverTime 学习偏移（≈ +10 分钟）
+        engine.reconcile()
+        // 第二轮前发生本地编辑（晚于远端编辑 30 秒）
+        taskDao.upsert(localTask("lww1", title = "本地后编辑"))
+        mirrorDao.upsert(base("lww1", updatedAt = 100))
+        engine.reconcile()
+
+        // detectedAt 已换算进服务端域：远端旧编辑不再覆盖本地后编辑
+        assertEquals("本地后编辑", taskDao.byUuid("lww1")!!.title)
+        // 推送盖章进入服务端时钟域：严格大于远端戳（服务端将判本端胜出）
+        assertEquals(1, api.pushCalls.size)
+        assertTrue(api.pushCalls[0].items[0].updatedAt > remoteUpdatedAt)
+        assertEquals("本地后编辑", mirrorDao.byUuid("lww1")!!.title)
+        assertEquals(0, pendingDao.all().size)
+        assertEquals(0, engine.state.value.pendingCount)
     }
 }

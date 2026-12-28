@@ -34,6 +34,13 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        unitTests {
+            // SyncEngine 对账路径打 android.util.Log，纯 JVM 单测无 Robolectric：
+            // 框架桩默认抛「not mocked」，这里改为返回默认值（假件风格单测的前置条件）
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 dependencies {

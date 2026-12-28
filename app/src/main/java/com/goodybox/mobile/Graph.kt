@@ -64,6 +64,7 @@ object Graph {
             pendingDao = db.pendingDao(),
             prefs = prefs,
             apiProvider = { api },
+            db = db, // 单条目写事务（Room withTransaction）
         ) {
             // 对账落库后：重排本地提醒闹钟 + 刷新桌面小组件
             ReminderScheduler.recomputeAll(app)

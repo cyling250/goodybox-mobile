@@ -47,14 +47,24 @@ data class SyncItem(
     val rev: Long? = null,
 )
 
+/** v1.3 加法式扩展：pull/push 响应顶层新增 serverTime（epoch 毫秒，服务端当前时间）；
+ *  旧服务端无此字段 → 反序列化为 null，客户端保持旧行为 */
 @Serializable
-data class PullResponse(val changes: List<SyncItem> = emptyList(), val cursor: Long = 0)
+data class PullResponse(
+    val changes: List<SyncItem> = emptyList(),
+    val cursor: Long = 0,
+    val serverTime: Long? = null,
+)
 
 @Serializable
 data class PushRequest(val items: List<SyncItem>)
 
 @Serializable
-data class PushResponse(val applied: List<Boolean> = emptyList(), val cursor: Long = 0)
+data class PushResponse(
+    val applied: List<Boolean> = emptyList(),
+    val cursor: Long = 0,
+    val serverTime: Long? = null,
+)
 
 @Serializable
 data class OkResponse(val ok: Boolean = true)
