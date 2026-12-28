@@ -14,8 +14,6 @@
          （自签 APK 不上商店；subtype 在 service property 备注用途） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".GoodyBoxApp"
